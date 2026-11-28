@@ -48,6 +48,29 @@ pub fn ui_scale(viewport_w: f32, viewport_h: f32) -> f32 {
     (1. + 0.2 * (d - 1.) / (d_max - 1.)).clamp(1., 1.2)
 }
 
+/// The window the launcher opens with, from the display it opens on: 62% of the display's
+/// width and 70% of its height, trimmed to 95%/90% of a small display, never below the
+/// window's own minimum 960x600, and capped at 1600x1000 so it stays a window beside other
+/// windows. A 1080p desktop gets 1190x760 - about ten pixels wider than the old fixed
+/// 1180x760. The result is guaranteed for displays at or above the minimum 960x600. A
+/// display that reports nothing usable (non-finite bounds, or a side smaller than the
+/// minimum) keeps the old fixed 1180x760: the legacy behavior, out of scope here. Centered by the caller. The window's own [`ui_scale`] grows type and chrome from
+/// its size, so a big monitor no longer opens at the 1028x780 base sizes.
+pub fn initial_window_size(display_w: f32, display_h: f32) -> (f32, f32) {
+    if !display_w.is_finite() || !display_h.is_finite() || display_w < 960. || display_h < 600. {
+        return (1180., 760.);
+    }
+    let w = (0.62 * display_w)
+        .clamp(1180., 1600.)
+        .min(0.95 * display_w)
+        .max(960.);
+    let h = (0.70 * display_h)
+        .clamp(760., 1000.)
+        .min(0.90 * display_h)
+        .max(600.);
+    (w, h)
+}
+
 /// The scale for the frame being drawn, set once per render from the window size
 /// (`set_ui_scale`). Ambient like the current language (`i18n`): text runs and chrome read
 /// it through the accessors below instead of threading it through hundreds of call sites.
@@ -356,5 +379,72 @@ mod scale_tests {
             prev = s;
         }
         assert_eq!(prev, 1.2);
+    }
+
+    /// The opening window tracks the display inside its caps: near the long-standing
+    /// 1180x760 on a 1080p desktop (1190x760, about ten pixels wider), wider and taller on a
+    /// 27" 1440p (so ui_scale opens above 1.0 there), capped on 4K, trimmed to fit a small
+    /// display but never below the window's minimum, and the old fixed size for a display
+    /// that reports nothing usable.
+    #[test]
+    fn initial_window_size_tracks_the_display_inside_its_caps() {
+        let (w, h) = initial_window_size(1920., 1080.);
+        assert!((w - 1180.).abs() <= 12. && h == 760., "1080p: {w}x{h}");
+        let (w, h) = initial_window_size(2560., 1440.);
+        assert!((w - 1587.2).abs() < 0.1 && h == 1000., "1440p: {w}x{h}");
+        assert!(
+            ui_scale(w, h) > 1.05,
+            "1440p opens scaled: {}",
+            ui_scale(w, h)
+        );
+        assert_eq!(initial_window_size(3840., 2160.), (1600., 1000.));
+        let (w, h) = initial_window_size(1366., 768.);
+        assert!(
+            w == 1180. && h <= 768. * 0.9 + 1e-3,
+            "small laptop: {w}x{h}"
+        );
+        // The floor is the window's own minimum: on a display at or above it, bounds and
+        // min size both hold.
+        assert_eq!(initial_window_size(960., 600.), (960., 600.));
+        let (w, h) = initial_window_size(1011., 667.);
+        assert!(w >= 960. && h >= 600., "near-minimum display: {w}x{h}");
+        // Below the minimum or non-finite: the old fixed size, the legacy behavior this
+        // change does not qualify.
+        for (disp_w, disp_h) in [
+            (800., 600.),
+            (640., 480.),
+            (0., 0.),
+            (f32::NAN, 1440.),
+            (f32::INFINITY, 1440.),
+            (2560., f32::NAN),
+        ] {
+            assert_eq!(
+                initial_window_size(disp_w, disp_h),
+                (1180., 760.),
+                "fallback for {disp_w}x{disp_h}"
+            );
+        }
+        for (disp_w, disp_h) in [
+            (960., 600.),
+            (1024., 768.),
+            (1280., 800.),
+            (1366., 768.),
+            (1600., 900.),
+            (1920., 1080.),
+            (2560., 1440.),
+            (3840., 2160.),
+        ] {
+            let (w, h) = initial_window_size(disp_w, disp_h);
+            assert!(
+                w <= (0.95 * disp_w).max(960.) + 1e-3,
+                "width {w} overflows {disp_w}"
+            );
+            assert!(
+                h <= (0.90 * disp_h).max(600.) + 1e-3,
+                "height {h} overflows {disp_h}"
+            );
+            assert!((960. - 1e-3..=1600. + 1e-3).contains(&w), "width {w}");
+            assert!((600. - 1e-3..=1000. + 1e-3).contains(&h), "height {h}");
+        }
     }
 }

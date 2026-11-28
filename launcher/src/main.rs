@@ -6642,7 +6642,17 @@ fn main() {
             // Only the window applies the basic-summaries default, once, from the snapshot
             // taken before anything wrote. The CLI, status, completions and MCP never do.
             horizon_launcher::basic_stats::init_for_gui(basic_snapshot);
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            let (initial_w, initial_h) = cx
+                .primary_display()
+                .map(|d| {
+                    let visible = d.visible_bounds();
+                    theme::initial_window_size(
+                        f32::from(visible.size.width),
+                        f32::from(visible.size.height),
+                    )
+                })
+                .unwrap_or((1180., 760.));
+            let bounds = Bounds::centered(None, size(px(initial_w), px(initial_h)), cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
