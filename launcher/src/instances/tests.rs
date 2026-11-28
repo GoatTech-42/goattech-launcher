@@ -1085,3 +1085,39 @@ fn a_failed_store_rename_does_not_block_the_next_save() {
     assert!(!tmp.exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A clone leaves linked folders out: one of them must not abort the whole copy, and following
+/// one could leave the instance or loop back into it. Linked files still copy through, and the
+/// source keeps its links.
+#[cfg(unix)]
+#[test]
+fn a_clone_leaves_linked_folders_out_and_copies_linked_files() {
+    use std::os::unix::fs::symlink;
+    let root = scratch("clone-links");
+    let src = root.join("source");
+    put(&src.join("options.txt"), "opts");
+    put(&src.join("mods/real.jar"), "real");
+    put(&src.join("saves/world/level.dat"), "level");
+    put(&root.join("outside/shared.txt"), "shared");
+    put(&root.join("outside/big/tree.cfg"), "tree");
+    symlink(root.join("outside/shared.txt"), src.join("linked.txt")).unwrap();
+    symlink(root.join("outside/big"), src.join("linked-folder")).unwrap();
+    symlink(root.join("outside/big"), src.join("saves/linked-deeper")).unwrap();
+    symlink(&src, src.join("loop")).unwrap();
+
+    let dest = root.join("dest");
+    copy_home(&src, &dest).unwrap();
+
+    assert_eq!(fs::read(dest.join("linked.txt")).unwrap(), b"shared");
+    assert_eq!(fs::read(dest.join("mods/real.jar")).unwrap(), b"real");
+    assert_eq!(
+        fs::read(dest.join("saves/world/level.dat")).unwrap(),
+        b"level"
+    );
+    for gone in ["linked-folder", "saves/linked-deeper", "loop"] {
+        assert!(!dest.join(gone).exists(), "{gone} was copied");
+    }
+    assert!(src.join("linked-folder").is_symlink());
+    assert!(src.join("loop").is_symlink());
+    fs::remove_dir_all(root).unwrap();
+}

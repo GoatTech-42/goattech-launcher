@@ -917,7 +917,7 @@ fn copy_home(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         let path = entry.path();
         let kind = entry.file_type()?;
-        if special_copy_entry(&entry.path(), kind)? {
+        if linked_dir(&path, kind) || special_copy_entry(&path, kind)? {
             continue;
         }
         if kind.is_dir() {
@@ -935,7 +935,7 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
         let entry = entry?;
         let target = to.join(entry.file_name());
         let kind = entry.file_type()?;
-        if special_copy_entry(&entry.path(), kind)? {
+        if linked_dir(&entry.path(), kind) || special_copy_entry(&entry.path(), kind)? {
             continue;
         }
         if kind.is_dir() {
@@ -947,7 +947,14 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A clone keeps ordinary symlink behavior, but must never open a device or wait on a pipe.
+/// A linked folder is left out of a clone: it could point outside the instance or loop back
+/// into it, and one must never abort the whole copy. Linked files still copy through.
+fn linked_dir(path: &Path, kind: fs::FileType) -> bool {
+    kind.is_symlink() && path.is_dir()
+}
+
+/// A clone keeps ordinary symlink behavior for files, but must never open a device or wait on
+/// a pipe.
 fn special_copy_entry(path: &Path, kind: fs::FileType) -> std::io::Result<bool> {
     #[cfg(unix)]
     {
