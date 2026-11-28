@@ -1,0 +1,8 @@
+README*
+**/*.md
+docs/
+.wrangler/
+.git/
+.env*
+.gitignore
+.assetsignore
