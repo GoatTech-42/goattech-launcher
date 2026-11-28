@@ -376,7 +376,11 @@ fn bytes(n: u64) -> String {
 fn backup_label(b: &Backup) -> (String, String) {
     let stem = b.name.trim_end_matches(".zip");
     let (when, kind) = match stem.get(..19) {
-        Some(when) if stem.len() > 20 => (when, &stem[20..]),
+        Some(when) if stem.len() > 20 => match stem.get(20..) {
+            Some(kind) => (when, kind),
+            // A renamed backup whose twentieth byte splits a character keeps its whole name.
+            None => return (stem.to_string(), String::new()),
+        },
         _ => return (stem.to_string(), String::new()),
     };
     let (date, time) = when.split_once('_').unwrap_or((when, ""));
@@ -3687,6 +3691,16 @@ mod tests {
             "automatic"
         );
         assert_eq!(backup_label(&b("odd.zip")), ("odd".into(), String::new()));
+        // A renamed backup can put a character across byte 20: no panic, the whole name shows.
+        assert_eq!(
+            backup_label(&b("1234567890123456789\u{e9}-test.zip")),
+            ("1234567890123456789\u{e9}-test".into(), String::new())
+        );
+        // A kind that starts right after the timestamp still reads, odd characters and all.
+        assert_eq!(
+            backup_label(&b("2026-10-19_11-28-57-\u{e9}.zip")).1,
+            "\u{e9}"
+        );
         assert_eq!(bytes(5_292_542), "5.3 mb");
         assert_eq!(uptime(3725), "1 h 02 min");
     }
