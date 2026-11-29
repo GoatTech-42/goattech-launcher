@@ -7,7 +7,7 @@
 //! start is fully offline, as a Fabric or Quilt install is.
 
 use crate::loaders::{maven_path, Loader};
-use crate::sources::{fetch_checked, write_file, Fetch};
+use crate::sources::{fetch_streamed_checked, write_file, Fetch, FetchTo};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
@@ -20,6 +20,7 @@ pub fn install(
     minecraft: &str,
     dir: &Path,
     fetch: Fetch,
+    fetch_to: FetchTo,
     log: &dyn Fn(String),
 ) -> Result<String, String> {
     let name = loader.kind.name();
@@ -51,8 +52,9 @@ pub fn install(
             .next()
             .unwrap_or_default()
             .to_string();
-        let body = fetch_checked(fetch, &url, &sha1).map_err(|e| format!("{url} {e}"))?;
-        write_file(&jar, &body)?;
+        // The installer jar is 9 MB and growing: streamed to disk, never held whole, and
+        // under its final name only once its sha1 matches.
+        fetch_streamed_checked(fetch_to, &url, &jar, &sha1).map_err(|e| format!("{url} {e}"))?;
     }
     let (id, profile) = install_profile(&jar)?;
     match profile["minecraft"].as_str() {
@@ -312,9 +314,61 @@ mod tests {
         };
         let fetch: &(dyn Fn(&str) -> Result<Vec<u8>, String> + Sync) =
             &|_| panic!("the cutoff answers before any network");
+        let fetch_to: &(dyn Fn(&str, &Path) -> Result<u64, String> + Sync) =
+            &|_, _| panic!("the cutoff answers before any network");
         let log = |_line: String| {};
-        let error = install(&loader, "1.12.2", Path::new("/nonexistent"), fetch, &log).unwrap_err();
+        let error = install(
+            &loader,
+            "1.12.2",
+            Path::new("/nonexistent"),
+            fetch,
+            fetch_to,
+            &log,
+        )
+        .unwrap_err();
         assert!(error.contains("1.13"), "{error}");
         assert_eq!(minecraft_minor("1.12.2"), Some(12));
+    }
+
+    #[test]
+    fn the_installer_jar_streams_and_only_a_matching_one_keeps_its_name() {
+        use super::install;
+        use crate::loaders::{Kind, Loader};
+        use crate::sources::{partial_path, sha1_hex, stream_to};
+        use std::path::Path;
+        use std::sync::Mutex;
+        let dir = std::env::temp_dir().join(format!("horizon-forge-stream-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let loader = Loader {
+            kind: Kind::Forge,
+            version: "1.21.1-52.1.20".to_string(),
+        };
+        let jar = dir.join("installers/1.21.1-52.1.20/forge-1.21.1-52.1.20-installer.jar");
+        let asked = Mutex::new(Vec::new());
+        let served = |body: &'static [u8], listed: &'static [u8]| {
+            let fetch = move |url: &str| match url.ends_with(".sha1") {
+                true => Ok(sha1_hex(listed).into_bytes()),
+                false => Err(format!("the jar through the in-memory fetch: {url}")),
+            };
+            let asked = &asked;
+            let fetch_to = move |url: &str, path: &Path| {
+                asked.lock().unwrap().push(url.to_string());
+                stream_to(std::io::Cursor::new(body), path)
+            };
+            install(&loader, "1.21.1", &dir, &fetch, &fetch_to, &|_| {})
+        };
+        // A jar that is not the one the sidecar lists: refused, nothing left behind.
+        let e = served(b"tampered", b"the real one").unwrap_err();
+        assert!(
+            e.contains("-installer.jar is not the one Horizon pins"),
+            "{e}"
+        );
+        assert!(!jar.exists() && !partial_path(&jar).exists());
+        // One that is: kept under its name (here it is no zip, so the install stops after).
+        let e = served(b"the real one", b"the real one").unwrap_err();
+        assert!(!e.contains("Horizon pins"), "{e}");
+        assert_eq!(std::fs::read(&jar).unwrap(), b"the real one");
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

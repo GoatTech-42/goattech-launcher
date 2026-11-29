@@ -8,7 +8,7 @@
 //! else the one the repository publishes beside the file). `java_launch::resolve` merges the
 //! profile into the game's version.
 
-use crate::sources::{fetch_checked, sha1_file, write_file, Fetch};
+use crate::sources::{fetch_streamed_checked, sha1_file, write_file, Fetch, FetchTo};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -196,7 +196,7 @@ pub fn versions(kind: Kind, minecraft: &str, fetch: Fetch) -> Result<Vec<Listed>
 /// `minecraft`, checked against its service's list.
 pub fn choose(kind: &str, minecraft: &str, version: Option<&str>) -> Result<Loader, String> {
     let kind = Kind::parse(kind)?;
-    let listed = versions(kind, minecraft, &crate::backend::get_bytes)?;
+    let listed = versions(kind, minecraft, &crate::backend::get_body)?;
     Ok(Loader {
         kind,
         version: pick(kind, &listed, version)?,
@@ -245,10 +245,11 @@ pub fn install(
     minecraft: &str,
     dir: &Path,
     fetch: Fetch,
+    fetch_to: FetchTo,
     log: &dyn Fn(String),
 ) -> Result<String, String> {
     if loader.kind.maven().is_some() {
-        return crate::forge_install::install(loader, minecraft, dir, fetch, log);
+        return crate::forge_install::install(loader, minecraft, dir, fetch, fetch_to, log);
     }
     let name = loader.kind.name();
     let url = format!(
@@ -292,8 +293,9 @@ pub fn install(
         };
         let file = dir.join("libraries").join(crate::mojang::relative(&path)?);
         if sha1_file(&file).as_ref() != Some(&sha1) {
-            let body = fetch_checked(fetch, &url, &sha1).map_err(|e| format!("{url} {e}"))?;
-            write_file(&file, &body)?;
+            // A library jar streams to disk and takes its name only when its sha1 matches.
+            fetch_streamed_checked(fetch_to, &url, &file, &sha1)
+                .map_err(|e| format!("{url} {e}"))?;
         }
         library["downloads"] = json!({"artifact": {"path": path, "url": url, "sha1": sha1}});
     }

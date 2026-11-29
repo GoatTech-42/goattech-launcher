@@ -1654,7 +1654,14 @@ pub fn java_game(
         start = loader.kind.profile_id(&loader.version, &game.minecraft);
         let marker = downloaded(&start)?;
         if !marker.is_file() {
-            start = crate::loaders::install(loader, &game.minecraft, &minecraft, &get_bytes, log)?;
+            start = crate::loaders::install(
+                loader,
+                &game.minecraft,
+                &minecraft,
+                &get_body,
+                &fetch_to,
+                log,
+            )?;
             fs::write(downloaded(&start)?, "").map_err(|e| e.to_string())?;
         }
     }

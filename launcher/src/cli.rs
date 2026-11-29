@@ -3456,7 +3456,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             };
             if list {
                 let kind = loaders::Kind::parse(&loader)?;
-                let listed = loaders::versions(kind, &java.minecraft, &backend::get_bytes)?;
+                let listed = loaders::versions(kind, &java.minecraft, &backend::get_body)?;
                 if as_json {
                     json(serde_json::json!(listed));
                 } else {

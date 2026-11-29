@@ -543,6 +543,23 @@ pub(crate) fn accept_streamed(
     }
 }
 
+/// A download with no listed size, streamed to disk and checked against its sha1: `path` only
+/// ever holds a body that matches. A mismatch or a failed fetch leaves no `.partial` behind.
+/// The sha1 is whatever the caller pinned; for a loader's sidecar it is a corruption check,
+/// not an independent trust anchor (the sidecar comes from the same host as the file).
+pub(crate) fn fetch_streamed_checked(
+    fetch_to: FetchTo,
+    url: &str,
+    path: &Path,
+    sha1: &str,
+) -> Result<(), String> {
+    let result = fetch_to(url, path).and_then(|wrote| accept_streamed(path, wrote, None, sha1));
+    if result.is_err() {
+        let _ = fs::remove_file(partial_path(path));
+    }
+    result
+}
+
 /// Links a launcher's files into the official layout in `linked`: the client jar as
 /// `versions/<v>/<v>.jar`, its `libraries` and `assets`, and the pinned version JSON, the
 /// launcher's own when it keeps it, else Mojang's.

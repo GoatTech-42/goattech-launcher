@@ -4,6 +4,8 @@ use super::*;
 use crate::sources::sha1_hex;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
+use std::path::Path;
 
 #[test]
 fn versions_name_the_stable_ones() {
@@ -110,8 +112,16 @@ fn a_profile_comes_with_its_libraries_checked() {
         version: "0.16.9".into(),
     };
     let install_with = |served: &HashMap<String, Vec<u8>>, minecraft: &str| {
-        let fetch = |url: &str| served.get(url).cloned().ok_or(format!("404 {url}"));
-        install(&loader, minecraft, &dir, &fetch, &|_| {})
+        // Jars are streamed, never asked of the in-memory fetch: it refuses them.
+        let fetch = |url: &str| match url.ends_with(".jar") {
+            true => Err(format!("a jar through the in-memory fetch: {url}")),
+            false => served.get(url).cloned().ok_or(format!("404 {url}")),
+        };
+        let fetch_to = |url: &str, path: &Path| {
+            let body = served.get(url).ok_or(format!("404 {url}"))?;
+            crate::sources::stream_to(std::io::Cursor::new(body.clone()), path)
+        };
+        install(&loader, minecraft, &dir, &fetch, &fetch_to, &|_| {})
     };
     let id = install_with(&served, "1.21.4").unwrap();
     assert_eq!(id, Kind::Fabric.profile_id("0.16.9", "1.21.4"));
@@ -139,6 +149,10 @@ fn a_profile_comes_with_its_libraries_checked() {
     assert!(install_with(&served, "1.21.4")
         .unwrap_err()
         .contains("asm-9.7.jar is not the one"));
+    // Nothing of it is left: not under the final name, not as a `.partial`.
+    let asm_file = dir.join("libraries/org/ow2/asm/asm/9.7/asm-9.7.jar");
+    assert!(!asm_file.exists());
+    assert!(!crate::sources::partial_path(&asm_file).exists());
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -150,9 +164,14 @@ fn the_real_loaders_install() {
         let dir =
             std::env::temp_dir().join(format!("horizon-loaders-{kind}-{}", std::process::id()));
         let loader = choose(kind, "1.21.4", None).unwrap();
-        let id = install(&loader, "1.21.4", &dir, &crate::backend::get_bytes, &|l| {
-            eprintln!("{l}")
-        })
+        let id = install(
+            &loader,
+            "1.21.4",
+            &dir,
+            &crate::backend::get_bytes,
+            &crate::backend::fetch_to,
+            &|l| eprintln!("{l}"),
+        )
         .unwrap();
         assert_eq!(id, loader.kind.profile_id(&loader.version, "1.21.4"));
         let kept: Value = serde_json::from_slice(
@@ -189,9 +208,14 @@ fn neoforge_installs_for_real() {
     )
     .unwrap();
     let loader = choose("neoforge", "1.21.1", None).unwrap();
-    let start = install(&loader, "1.21.1", &dir, &crate::backend::get_bytes, &|l| {
-        println!("{l}")
-    })
+    let start = install(
+        &loader,
+        "1.21.1",
+        &dir,
+        &crate::backend::get_bytes,
+        &crate::backend::fetch_to,
+        &|l| println!("{l}"),
+    )
     .unwrap();
     let json = dir
         .join("versions")
@@ -252,9 +276,14 @@ fn forge_installs_for_real() {
     )
     .unwrap();
     let loader = choose("forge", "1.21.1", None).unwrap();
-    let start = install(&loader, "1.21.1", &dir, &crate::backend::get_bytes, &|l| {
-        println!("{l}")
-    })
+    let start = install(
+        &loader,
+        "1.21.1",
+        &dir,
+        &crate::backend::get_bytes,
+        &crate::backend::fetch_to,
+        &|l| println!("{l}"),
+    )
     .unwrap();
     let json = dir
         .join("versions")
@@ -301,9 +330,14 @@ fn legacy_neoforge_installs_for_real() {
     .unwrap();
     let loader = choose("neoforge", "1.20.1", None).unwrap();
     assert_eq!(loader.version, "1.20.1-47.1.106");
-    let start = install(&loader, "1.20.1", &dir, &crate::backend::get_bytes, &|l| {
-        println!("{l}")
-    })
+    let start = install(
+        &loader,
+        "1.20.1",
+        &dir,
+        &crate::backend::get_bytes,
+        &crate::backend::fetch_to,
+        &|l| println!("{l}"),
+    )
     .unwrap();
     let json = dir
         .join("versions")
@@ -320,4 +354,39 @@ fn legacy_neoforge_installs_for_real() {
         crate::java_launch::resolve(crate::java_launch::read(&json).unwrap(), &dir).unwrap();
     assert!(resolved["mainClass"].is_string());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_library_past_the_body_cap_streams_to_disk_and_is_verified() {
+    let dir = std::env::temp_dir().join(format!("horizon-loaders-big-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let big_len = crate::untrusted::MAX_BODY + 1;
+    let big = vec![7u8; big_len as usize];
+    let profile = json!({
+        "id": "fabric-loader-0.16.9-1.21.4", "inheritsFrom": "1.21.4",
+        "libraries": [{"name": "org.example:big:1", "url": "https://maven.example/",
+                       "sha1": sha1_hex(&big)}]
+    });
+    let url = "https://maven.example/org/example/big/1/big-1.jar";
+    let profile_url = "https://meta.fabricmc.net/v2/versions/loader/1.21.4/0.16.9/profile/json";
+    let loader = Loader {
+        kind: Kind::Fabric,
+        version: "0.16.9".into(),
+    };
+    let fetch = |u: &str| match u == profile_url {
+        true => Ok(profile.to_string().into_bytes()),
+        false => Err(format!("through the in-memory fetch: {u}")),
+    };
+    // The body comes from a reader and goes to disk a buffer at a time; the only copy in
+    // memory is the test's own, for the sha1 it pins.
+    let fetch_to = |u: &str, path: &Path| {
+        assert_eq!(u, url);
+        crate::sources::stream_to(std::io::repeat(7).take(big_len), path)
+    };
+    let id = install(&loader, "1.21.4", &dir, &fetch, &fetch_to, &|_| {}).unwrap();
+    assert_eq!(id, Kind::Fabric.profile_id("0.16.9", "1.21.4"));
+    let file = dir.join("libraries/org/example/big/1/big-1.jar");
+    assert_eq!(fs::metadata(&file).unwrap().len(), big_len);
+    assert!(!crate::sources::partial_path(&file).exists());
+    fs::remove_dir_all(&dir).unwrap();
 }
