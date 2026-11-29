@@ -17,7 +17,6 @@ use crate::sources::{
 };
 use crate::untrusted::MAX_BODY;
 use serde_json::Value;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -248,6 +247,7 @@ pub fn java_runtime(
     fetch_all(&downloads, jobs, fetch, fetch_to, cancel, log)?;
     #[cfg(unix)]
     {
+        use std::fs;
         use std::os::unix::fs::PermissionsExt;
         for path in &executables {
             fs::set_permissions(path, fs::Permissions::from_mode(0o755))

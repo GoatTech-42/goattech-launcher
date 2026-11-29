@@ -2,6 +2,7 @@
 use super::*;
 use crate::sources::{resolve, sha1_hex, stream_to, Resolved};
 use std::collections::HashMap;
+use std::fs;
 use std::io::Read;
 
 const CLIENT: &[u8] = b"fake client jar";
