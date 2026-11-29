@@ -448,7 +448,7 @@ fn a_cancelled_download_goes_on_where_it_stopped() {
         }
         body
     };
-    let fetch_to = |url: &str, path: &Path| {
+    let fetch_to = |url: &str, path: &Path| -> Result<u64, String> {
         let wrote = server.fetch_to(url, path)?;
         if url.ends_with("client.jar") {
             cancel.store(true, Relaxed);

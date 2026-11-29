@@ -212,6 +212,8 @@ fn fixture_runtime(root: &Path, actual: &Path) -> java::Runtime {
             "{}.partial",
             path.file_name().unwrap().to_string_lossy()
         ));
+        fs::create_dir_all(partial.parent().unwrap())
+            .map_err(|_| "fixture write failed".to_string())?;
         fs::write(&partial, &body).map_err(|_| "fixture write failed".to_string())?;
         Ok(body.len() as u64)
     };
