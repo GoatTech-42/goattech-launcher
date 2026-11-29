@@ -2141,11 +2141,10 @@ const GRAPHICS_FILE: &str = "horizon-graphics.txt";
 /// every other line. True when it changed; a player's own `vulkan` or `dx12` stays.
 pub fn switch_to_dx12(home: &Path) -> Result<bool, String> {
     let path = home.join(GRAPHICS_FILE);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
+    // The change below rewrites the whole file: one that is there but cannot be read (past
+    // the settings read cap, not UTF-8) is an error, not an empty start it would replace
+    // (the same treatment options.txt gets, upstream horizon #20120).
+    let text = crate::untrusted::read_settings_file(&path)?;
     let mut lines: Vec<String> = Vec::new();
     let mut found = false;
     for line in text.lines() {
@@ -4771,6 +4770,25 @@ pub fn {f}("
         assert_eq!(
             fs::read_to_string(home.join(GRAPHICS_FILE)).unwrap(),
             "sky:false\ngraphicsApi:dx12\nfog:true\n"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A horizon-graphics.txt past the settings read cap is not settings: the switch
+    /// refuses and the file is left exactly as it was (upstream horizon #20120).
+    #[test]
+    fn an_oversized_graphics_file_is_never_rewritten() {
+        let home =
+            std::env::temp_dir().join(format!("horizon-dx12-oversized-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let oversized = "x".repeat((1 << 20) + 1);
+        fs::write(home.join(GRAPHICS_FILE), &oversized).unwrap();
+        assert!(switch_to_dx12(&home).is_err());
+        assert_eq!(
+            fs::read_to_string(home.join(GRAPHICS_FILE)).unwrap(),
+            oversized,
+            "left as it was"
         );
         let _ = fs::remove_dir_all(&home);
     }

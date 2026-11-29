@@ -1,4 +1,5 @@
 use super::*;
+use crate::untrusted::MAX_SETTINGS;
 use std::io::Write;
 
 fn scratch(name: &str) -> PathBuf {

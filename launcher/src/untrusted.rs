@@ -42,6 +42,31 @@ pub(crate) fn read_string_capped(path: &Path, cap: u64) -> Result<String, Capped
     String::from_utf8(read_capped(path, cap)?).map_err(|_| CappedRead::NotUtf8)
 }
 
+/// Settings files (options.txt, horizon-graphics.txt): kilobytes of `key:value` lines in
+/// practice; past 1 MiB the file is not settings and is treated as unreadable (upstream
+/// horizon #20120).
+pub(crate) const MAX_SETTINGS: u64 = 1 << 20;
+
+/// A settings file as text. A file that is not there yet is empty; one that is there but
+/// cannot be read (not UTF-8, past the read cap, a permission error) is an error, because
+/// the change that follows rewrites the whole file and would replace what it could not
+/// read with one line.
+pub(crate) fn read_settings_file(path: &Path) -> Result<String, String> {
+    match read_string_capped(path, MAX_SETTINGS) {
+        Ok(text) => Ok(text),
+        Err(CappedRead::NotFound) => Ok(String::new()),
+        Err(CappedRead::TooBig) => Err(format!(
+            "{}: past the settings read cap; nothing was changed",
+            path.display()
+        )),
+        Err(CappedRead::NotUtf8) => Err(format!(
+            "{}: stream did not contain valid UTF-8; nothing was changed",
+            path.display()
+        )),
+        Err(CappedRead::Io(e)) => Err(format!("{}: {e}; nothing was changed", path.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
