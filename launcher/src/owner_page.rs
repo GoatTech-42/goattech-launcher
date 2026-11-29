@@ -82,7 +82,7 @@ impl Launcher {
                 n.ink_soft,
             ))
             .child(line(
-                "no minecraft install needed: horizon downloads it from mojang for your account.",
+                "no minecraft install needed: GoatTech downloads it from mojang for your account.",
                 n.ink_soft,
             ))
             .child(line(

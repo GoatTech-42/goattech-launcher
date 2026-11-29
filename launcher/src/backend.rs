@@ -1028,7 +1028,7 @@ pub fn resources_summary(prepared: bool, sounds: bool, version: &str) -> String 
     use crate::i18n::trf;
     match (prepared, sounds) {
         (false, _) => trf(
-            "not prepared. horizon needs the files of your own minecraft {version}.",
+            "not prepared. GoatTech needs the files of your own minecraft {version}.",
             &[("version", version)],
         ),
         (true, true) => trf("prepared for minecraft {version}", &[("version", version)]),

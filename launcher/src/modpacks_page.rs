@@ -170,7 +170,7 @@ impl Launcher {
             .child(pick("import-file", "import a pack file…", false))
             .child(pick("import-folder", "import an instance folder…", true))
             .child(text(theme::CAPTION).w_full().text_color(t.muted).child(tr(
-                ".mrpack (modrinth), .zip (curseforge), or a prism, multimc or curseforge instance. horizon ports what it can on this computer, from your own downloads, and plays the pack as its own profile. nothing is uploaded or shared.",
+                ".mrpack (modrinth), .zip (curseforge), or a prism, multimc or curseforge instance. GoatTech ports what it can on this computer, from your own downloads, and plays the pack as its own profile. nothing is uploaded or shared.",
             )));
         let mut page = div()
             .flex()

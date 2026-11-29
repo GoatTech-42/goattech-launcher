@@ -349,7 +349,7 @@ impl Launcher {
                         }));
                 panel = panel
                     .child(text(theme::UI).text_color(t.ink).child(tr(
-                        "tailscale is installed. sign in with your own account in tailscale (horizon never sees it), then come back here.",
+                        "tailscale is installed. sign in with your own account in tailscale (GoatTech never sees it), then come back here.",
                     )))
                     .when(cfg!(target_os = "linux"), |d| {
                         d.child(line(trf(

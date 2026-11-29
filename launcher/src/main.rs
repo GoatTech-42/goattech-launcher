@@ -3828,6 +3828,10 @@ impl Launcher {
                 .justify_center()
                 .size(px(28.))
                 .bg(plate::alpha(n.card_hi, n.card_hi_alpha))
+                // A stroke makes the placeholder read as a frame: on the light look its fill is
+                // close to the rail's own, and it showed as a stray white square.
+                .border_1()
+                .border_color(plate::alpha(n.stroke, n.stroke_alpha))
                 .child(blocks::icon("user", 16., shell::c(n.muted)))
                 .into_any_element(),
         };
@@ -4147,13 +4151,29 @@ impl Launcher {
                         .items_center()
                         .child(self.home_stage(cx))
                         .child(
-                            centered(tr("no version installed yet."), &t).child(
-                                button("go-versions", "choose a version", Kind::Secondary, &t)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.go(Page::Versions);
-                                        cx.notify();
-                                    })),
-                            ),
+                            // The light look draws its landscape under this line, and a plant
+                            // sat on its first letters: the line gets the cards' own fill.
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_start()
+                                .gap(px(16.))
+                                .py(px(48.))
+                                .child(
+                                    text(theme::UI)
+                                        .text_color(t.muted)
+                                        .px(px(10.))
+                                        .py(px(4.))
+                                        .bg(plate::alpha(t.night.card_hi, t.night.card_hi_alpha))
+                                        .child(tr("no version installed yet.").to_string()),
+                                )
+                                .child(
+                                    button("go-versions", "choose a version", Kind::Secondary, &t)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.go(Page::Versions);
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
                 .children(memory);
@@ -4193,7 +4213,7 @@ impl Launcher {
                 &[("version", &version)],
             ),
             Some(true) => trf(
-                "not prepared. horizon can download minecraft {version} from mojang for your account, or use your own install.",
+                "not prepared. GoatTech can download minecraft {version} from mojang for your account, or use your own install.",
                 &[("version", &version)],
             ),
             Some(false) => trf(
