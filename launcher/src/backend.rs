@@ -2168,11 +2168,38 @@ pub fn switch_to_dx12(home: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The last `lines` lines of `file`, or why it cannot be read.
+/// The most a log tail reads, taken from the file's end: 4 MiB is thousands of lines
+/// (mclo.gs keeps 25,000), and a longer log is never held whole (upstream horizon #20120
+/// class).
+const MAX_TAIL: u64 = 4 << 20;
+
+/// The last `lines` lines of `file`, or why it cannot be read. At most MAX_TAIL bytes are
+/// read, from the end when the file is longer: a window that opens mid-line drops its
+/// partial first line (the seek can land mid-character, which lossy decoding marks with a
+/// replacement char); one that opens exactly on a line start keeps it.
 fn tail_of(file: &Path, lines: usize) -> Result<String, String> {
-    let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let all: Vec<&str> = text.lines().collect();
+    use std::io::{Read, Seek, SeekFrom};
+    let err = |e: std::io::Error| format!("{}: {e}", file.display());
+    let mut f = fs::File::open(file).map_err(err)?;
+    let len = f.metadata().map_err(err)?.len();
+    let skip = len.saturating_sub(MAX_TAIL);
+    // One byte before the window tells whether it opens on a line start: 0x0A never appears
+    // inside a multi-byte UTF-8 character.
+    let from = skip - u64::from(skip > 0);
+    f.seek(SeekFrom::Start(from)).map_err(err)?;
+    let mut bytes = Vec::new();
+    f.take(MAX_TAIL + u64::from(skip > 0))
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    let (prev, window) = match bytes.split_first() {
+        Some((&p, w)) if skip > 0 => (p, w),
+        _ => (b'\n', &bytes[..]),
+    };
+    let text = String::from_utf8_lossy(window);
+    let mut all: Vec<&str> = text.lines().collect();
+    if prev != b'\n' && !all.is_empty() {
+        all.remove(0);
+    }
     Ok(all[all.len().saturating_sub(lines)..].join("\n") + "\n")
 }
 
@@ -6069,6 +6096,49 @@ pub fn {f}("
         assert_eq!(tail_of(&log, 2).unwrap(), "b\nc\n");
         assert_eq!(tail_of(&log, 100).unwrap(), "a\nb\nc\n");
         assert!(tail_of(&dir.join("missing.log"), 5).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_log_tail_reads_only_the_end() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-launcher-tail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("latest.log");
+        // A short file comes back whole, with or without a trailing newline.
+        fs::write(&log, "a\nb").unwrap();
+        assert_eq!(tail_of(&log, 5).unwrap(), "a\nb\n");
+        fs::write(&log, "").unwrap();
+        assert_eq!(tail_of(&log, 5).unwrap(), "\n");
+        // Five 1 MB lines: a 100-line tail is the last lines only, never the whole file.
+        let big = "q".repeat(999_999) + "\n";
+        fs::write(&log, big.repeat(5)).unwrap();
+        let tail = tail_of(&log, 100).unwrap();
+        assert!(tail.len() <= MAX_TAIL as usize + 1, "bounded by the window");
+        assert_eq!(tail, big.repeat(4));
+        // A window that opens exactly on a line start keeps that line.
+        let aligned = "x".repeat(99) + "\nFIRST\n" + &"y".repeat(MAX_TAIL as usize - 7) + "\n";
+        fs::write(&log, &aligned).unwrap();
+        assert!(tail_of(&log, 1_000_000).unwrap().starts_with("FIRST\n"));
+        // A window that opens mid-line drops the partial first line.
+        fs::write(&log, "q".repeat(MAX_TAIL as usize) + "\nKEEP\n").unwrap();
+        assert_eq!(tail_of(&log, 2).unwrap(), "KEEP\n");
+        // A window that opens mid-character drops the partial line, replacement char and all.
+        let mut straddle = vec![b'q'; 98];
+        straddle.push(0xC3);
+        let mut window = vec![0xA9];
+        window.extend_from_slice(b"\nKEEP\n");
+        window.extend_from_slice(&vec![b'z'; MAX_TAIL as usize - 8]);
+        window.push(b'\n');
+        straddle.extend_from_slice(&window);
+        fs::write(&log, &straddle).unwrap();
+        let tail = tail_of(&log, 1_000_000).unwrap();
+        assert!(tail.starts_with("KEEP\n"), "the straddled line is dropped");
+        assert!(!tail.contains('\u{FFFD}'));
+        // No newline inside the window at all: the tail is one partial line, dropped.
+        fs::write(&log, "x".repeat(MAX_TAIL as usize) + "tail-no-newline").unwrap();
+        assert_eq!(tail_of(&log, 10).unwrap(), "\n");
         let _ = fs::remove_dir_all(&dir);
     }
 
