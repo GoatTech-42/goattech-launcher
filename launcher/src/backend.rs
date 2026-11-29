@@ -2168,15 +2168,17 @@ pub fn switch_to_dx12(home: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The most a log tail reads, taken from the file's end: 4 MiB is thousands of lines
-/// (mclo.gs keeps 25,000), and a longer log is never held whole (upstream horizon #20120
-/// class).
+/// The most a log tail reads, taken from the file's end: at most MAX_TAIL + 1 bytes (the
+/// window plus the byte that says how it opens). 4 MiB is thousands of lines, and a longer
+/// log is never held whole (upstream horizon #20120 class).
 const MAX_TAIL: u64 = 4 << 20;
 
-/// The last `lines` lines of `file`, or why it cannot be read. At most MAX_TAIL bytes are
-/// read, from the end when the file is longer: a window that opens mid-line drops its
+/// The last `lines` lines of `file`, or why it cannot be read. At most MAX_TAIL + 1 bytes
+/// are read, from the end when the file is longer: a window that opens mid-line drops its
 /// partial first line (the seek can land mid-character, which lossy decoding marks with a
-/// replacement char); one that opens exactly on a line start keeps it.
+/// replacement char); one that opens exactly on a line start keeps it. A truncated window
+/// with no newline in it at all is one partial line: the tail is empty. A short file is
+/// never a window, so a newline-free one keeps its line.
 fn tail_of(file: &Path, lines: usize) -> Result<String, String> {
     use std::io::{Read, Seek, SeekFrom};
     let err = |e: std::io::Error| format!("{}: {e}", file.display());
@@ -2203,13 +2205,35 @@ fn tail_of(file: &Path, lines: usize) -> Result<String, String> {
     Ok(all[all.len().saturating_sub(lines)..].join("\n") + "\n")
 }
 
+/// The most of a crash report ever held whole: real reports are kilobytes; past 4 MiB the
+/// file is not a report to show and is an error, never silently truncated into something
+/// that reads differently (the same treatment instance files get, upstream horizon #20120).
+const MAX_CRASH_REPORT: u64 = 4 << 20;
+
+/// The crash report at `path`, capped at MAX_CRASH_REPORT bytes and required to be UTF-8.
+pub fn read_crash_report(path: &Path) -> Result<String, String> {
+    use crate::untrusted::CappedRead;
+    crate::untrusted::read_string_capped(path, MAX_CRASH_REPORT).map_err(|e| {
+        let why = match e {
+            CappedRead::NotFound => "not found".to_string(),
+            CappedRead::TooBig => format!(
+                "past the {} MiB crash report read cap",
+                MAX_CRASH_REPORT >> 20
+            ),
+            CappedRead::NotUtf8 => "stream did not contain valid UTF-8".to_string(),
+            CappedRead::Io(e) => e.to_string(),
+        };
+        format!("{}: {why}", path.display())
+    })
+}
+
 /// `logs`: the end of the game's latest.log, or with `crash` its newest crash report. The path
 /// read comes first.
 pub fn read_logs(lines: usize, crash: bool) -> Result<(PathBuf, String), String> {
     if crash {
         let path = newest_crash_report()
             .ok_or_else(|| format!("No crash report in {}.", crash_reports_dir().display()))?;
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = read_crash_report(&path)?;
         return Ok((path, text));
     }
     let path = logs_dir().join("latest.log");
@@ -6109,6 +6133,12 @@ pub fn {f}("
         // A short file comes back whole, with or without a trailing newline.
         fs::write(&log, "a\nb").unwrap();
         assert_eq!(tail_of(&log, 5).unwrap(), "a\nb\n");
+        fs::write(&log, "abc").unwrap();
+        assert_eq!(
+            tail_of(&log, 5).unwrap(),
+            "abc\n",
+            "a newline-free short file keeps its line"
+        );
         fs::write(&log, "").unwrap();
         assert_eq!(tail_of(&log, 5).unwrap(), "\n");
         // Five 1 MB lines: a 100-line tail is the last lines only, never the whole file.
@@ -6139,6 +6169,41 @@ pub fn {f}("
         // No newline inside the window at all: the tail is one partial line, dropped.
         fs::write(&log, "x".repeat(MAX_TAIL as usize) + "tail-no-newline").unwrap();
         assert_eq!(tail_of(&log, 10).unwrap(), "\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crash_report_read_is_capped() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-launcher-crashread-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let report = dir.join("crash.txt");
+        assert!(read_crash_report(&report).is_err(), "missing");
+        fs::write(&report, "---- Horizon Crash Report ----\nboom\n").unwrap();
+        assert_eq!(
+            read_crash_report(&report).as_deref(),
+            Ok("---- Horizon Crash Report ----\nboom\n"),
+            "a real report comes back whole"
+        );
+        fs::write(&report, vec![b'x'; MAX_CRASH_REPORT as usize]).unwrap();
+        assert!(read_crash_report(&report).is_ok(), "at the cap");
+        fs::write(&report, vec![b'x'; MAX_CRASH_REPORT as usize + 1]).unwrap();
+        assert!(
+            read_crash_report(&report).unwrap_err().contains("cap"),
+            "one past the cap"
+        );
+        fs::write(&report, [0xff, 0xfe]).unwrap();
+        assert!(
+            read_crash_report(&report).unwrap_err().contains("UTF-8"),
+            "not UTF-8"
+        );
+        fs::remove_file(&report).unwrap();
+        fs::create_dir(&report).unwrap();
+        assert!(
+            read_crash_report(&report).is_err(),
+            "a directory is not a missing file"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

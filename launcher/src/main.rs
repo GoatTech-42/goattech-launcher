@@ -1881,7 +1881,7 @@ impl Launcher {
                             } else if error.is_some() || report.is_some() {
                                 let summary = report
                                     .as_ref()
-                                    .and_then(|p| std::fs::read_to_string(p).ok())
+                                    .and_then(|p| backend::read_crash_report(p).ok())
                                     .and_then(|text| backend::crash_summary(&text))
                                     .or_else(|| {
                                         let tail = self
