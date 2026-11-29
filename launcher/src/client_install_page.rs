@@ -142,7 +142,7 @@ impl Launcher {
                     minecraft: None,
                     loader_version: None,
                 },
-                &backend::get_bytes,
+                &backend::get_body,
                 Some(&hash),
             )
         });

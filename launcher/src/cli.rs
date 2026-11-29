@@ -3573,7 +3573,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                     minecraft: minecraft.as_deref(),
                     loader_version: loader_version.as_deref(),
                 },
-                &backend::get_bytes,
+                &backend::get_body,
             )?;
             if as_json {
                 json(serde_json::json!({

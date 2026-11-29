@@ -165,7 +165,8 @@ pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
 
 /// A URL's body, all of it, unless it is bigger than the network body cap: then refused,
 /// never truncated (`untrusted::MAX_BODY`). Bigger downloads stream to disk (`fetch_to`).
-pub(crate) fn get_body(url: &str) -> Result<Vec<u8>, String> {
+/// Public: the GUI binary hands it to the client jar install as its fetch.
+pub fn get_body(url: &str) -> Result<Vec<u8>, String> {
     match crate::untrusted::read_body_capped(get(url)?.into_reader(), crate::untrusted::MAX_BODY) {
         Ok(body) => Ok(body),
         Err(crate::untrusted::CappedRead::TooBig) => Err(format!(
@@ -960,8 +961,12 @@ pub fn game_version(tag: &str) -> String {
     game_version_at(&version_dir(tag))
 }
 
+/// A small JSON file of the preparer's (the research lock, the resources manifest), capped at
+/// `untrusted::MAX_VERSION_FILE`: past it, unreadable or damaged, it reads as none.
 fn read_json(path: &Path) -> Option<serde_json::Value> {
-    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+    let text =
+        crate::untrusted::read_string_capped(path, crate::untrusted::MAX_VERSION_FILE).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 fn game_version_at(dir: &Path) -> String {
@@ -2041,9 +2046,8 @@ pub fn preparer(
         .join("server-jars")
         .join(format!("{version}.jar"));
     if !reused && !jar.exists() {
-        let json: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&manifest).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        // The pinned version file, capped like every launch-path read of it.
+        let json = crate::java_launch::read(&manifest)?;
         let server = &json["downloads"]["server"];
         let url = server["url"]
             .as_str()
@@ -6520,5 +6524,26 @@ pub fn {f}("
         )
         .is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_preparer_json_past_the_cap_reads_as_unreadable() {
+        use crate::untrusted::MAX_VERSION_FILE;
+        let dir = std::env::temp_dir().join(format!("horizon-json-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let pad = |len: u64| {
+            let mut bytes = b"{}".to_vec();
+            bytes.resize(len as usize, b' ');
+            bytes
+        };
+        let at = dir.join("at.json");
+        fs::write(&at, pad(MAX_VERSION_FILE)).unwrap();
+        assert_eq!(read_json(&at), Some(serde_json::json!({})));
+        let past = dir.join("past.json");
+        fs::write(&past, pad(MAX_VERSION_FILE + 1)).unwrap();
+        assert_eq!(read_json(&past), None);
+        assert_eq!(read_json(&dir.join("missing.json")), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
