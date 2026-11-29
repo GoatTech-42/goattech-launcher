@@ -10,10 +10,12 @@ use std::sync::Arc;
 pub(super) struct Worlds {
     /// Switching away and back creates a different state, even for the same game folder.
     identity: Arc<()>,
+    /// Bumped by every invalidation: a read that started before it carries an old snapshot.
+    generation: u64,
     /// The game folder the list is of, and the list as last read: kept on screen while it is
     /// read again, so the page doesn't jump.
     home: Option<PathBuf>,
-    list: Vec<World>,
+    list: Vec<(World, Option<Arc<gpui::Image>>)>,
     fresh: bool,
     reading: bool,
     /// The world being backed up, copied or deleted now.
@@ -24,12 +26,28 @@ pub(super) struct Worlds {
 }
 
 impl Worlds {
-    fn finish_read(&mut self, identity: &Arc<()>, list: Vec<World>) {
-        if self.reading && Arc::ptr_eq(&self.identity, identity) {
-            self.list = list;
-            self.fresh = true;
-            self.reading = false;
+    /// A read lands only on the state that asked for it, each world's picture built once.
+    /// A change that landed while it read (a newer generation) discards it: the next frame
+    /// reads again, so an action taken during the read is never lost.
+    fn finish_read(&mut self, identity: &Arc<()>, generation: u64, list: Vec<World>) {
+        if !self.reading || !Arc::ptr_eq(&self.identity, identity) {
+            return;
         }
+        self.reading = false;
+        if generation != self.generation {
+            return;
+        }
+        self.list = list
+            .into_iter()
+            .map(|w| {
+                let icon = w
+                    .icon
+                    .clone()
+                    .map(|png| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)));
+                (w, icon)
+            })
+            .collect();
+        self.fresh = true;
     }
 
     fn finish_action(
@@ -45,8 +63,11 @@ impl Worlds {
     }
 
     /// Read again on the next frame: the game may have saved, or an action changed the list.
+    /// Bumping the generation discards a read still in flight: what it carries is older than
+    /// the change.
     pub(super) fn stale(&mut self) {
         self.fresh = false;
+        self.generation += 1;
     }
 }
 
@@ -82,6 +103,7 @@ impl Launcher {
             return;
         }
         let identity = self.worlds.identity.clone();
+        let generation = self.worlds.generation;
         self.worlds.reading = true;
         let read = home.clone();
         let task = cx
@@ -90,7 +112,7 @@ impl Launcher {
         cx.spawn(async move |this, cx| {
             let list = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.worlds.finish_read(&identity, list);
+                this.worlds.finish_read(&identity, generation, list);
                 cx.notify();
             });
         })
@@ -193,8 +215,8 @@ impl Launcher {
                 ),
             );
         }
-        for (i, w) in list.into_iter().enumerate() {
-            let row = self.world_row(i, w.clone(), cx);
+        for (i, (w, icon)) in list.into_iter().enumerate() {
+            let row = self.world_row(i, w.clone(), icon, cx);
             section = section
                 .child(self.world_drop_target(i, &w, row, cx))
                 .children(self.world_packs_panel(&w, cx));
@@ -202,24 +224,24 @@ impl Launcher {
         Some(section)
     }
 
-    fn world_row(&mut self, i: usize, w: World, cx: &mut Context<Self>) -> Div {
+    fn world_row(
+        &mut self,
+        i: usize,
+        w: World,
+        icon: Option<Arc<gpui::Image>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let t = self.theme;
         let busy = self.worlds.busy.is_some();
         let this_busy = self.worlds.busy.as_ref() == Some(&w.folder);
         let confirming = self.worlds.confirm_delete.as_ref() == Some(&w.folder);
-        let picture = match &w.icon {
+        let picture = match &icon {
             Some(icon) => div()
                 .flex_none()
                 .size(px(48.))
                 .border_2()
                 .border_color(t.outline)
-                .child(
-                    gpui::img(std::sync::Arc::new(gpui::Image::from_bytes(
-                        gpui::ImageFormat::Png,
-                        icon.clone(),
-                    )))
-                    .size(px(44.)),
-                )
+                .child(gpui::img(icon.clone()).size(px(44.)))
                 .into_any_element(),
             None => div()
                 .flex()
@@ -381,7 +403,8 @@ mod tests {
     fn matching_world_completions_update_the_active_state_once() {
         let mut state = active("first");
         let identity = state.identity.clone();
-        state.finish_read(&identity, Vec::new());
+        let generation = state.generation;
+        state.finish_read(&identity, generation, Vec::new());
         assert!(!state.reading);
         assert!(state.fresh);
         let result = ("backed up".into(), Some(PathBuf::from("backup.zip")));
@@ -393,13 +416,31 @@ mod tests {
         assert!(matches!(state.done, Some(Ok(_))));
     }
 
+    /// A change that lands while a read is in flight is never lost: the old snapshot is
+    /// discarded and the next frame reads again (QA1's p153 race).
+    #[test]
+    fn a_change_during_a_read_discards_the_old_snapshot_and_reads_again() {
+        let mut state = active("first");
+        let identity = state.identity.clone();
+        let generation = state.generation;
+        state.stale();
+        state.finish_read(&identity, generation, Vec::new());
+        assert!(!state.fresh, "the stale snapshot is discarded");
+        assert!(!state.reading, "the next frame reads again");
+        let generation = state.generation;
+        state.reading = true;
+        state.finish_read(&identity, generation, Vec::new());
+        assert!(state.fresh, "the follow-up read settles the page");
+        assert!(!state.reading);
+    }
+
     #[test]
     fn stale_world_completions_cannot_touch_different_or_reopened_state() {
         let old = active("first");
         for home in ["second", "first"] {
             let mut current = active(home);
             current.fresh = false;
-            current.finish_read(&old.identity, Vec::new());
+            current.finish_read(&old.identity, old.generation, Vec::new());
             assert!(current.reading);
             assert!(!current.fresh);
             current.finish_action(

@@ -9,44 +9,47 @@ use servers_page::Field;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// servers.dat has two writers: a foreground edit and the background read's `add_official`.
+/// One lock around each read-modify-write, so neither can lose the other's write.
+static SERVER_LIST_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Default)]
 pub(super) struct Multiplayer {
-    /// The game folder the list is of, and the list as last read with each picture decoded.
+    /// Switching away and back creates a different state, even for the same game folder.
+    identity: Arc<()>,
+    /// Bumped by every invalidation: a read that started before it carries an old snapshot.
+    generation: u64,
+    /// The game folder the list is of, and the list as last read with each picture decoded:
+    /// kept on screen while it is read again, so the page doesn't jump.
     home: Option<PathBuf>,
     list: Vec<(Server, Option<Arc<Image>>)>,
     fresh: bool,
+    reading: bool,
     adding: bool,
     pub(super) confirm_remove: Option<usize>,
     error: Option<String>,
 }
 
 impl Multiplayer {
-    /// Read again on the next frame: the game may have changed its list.
+    /// Read again on the next frame: the game may have changed its list. Bumping the
+    /// generation discards a read still in flight: what it carries is older than the change.
     pub(super) fn stale(&mut self) {
         self.fresh = false;
+        self.generation += 1;
     }
-}
 
-impl Launcher {
-    fn load_servers(&mut self, home: PathBuf) {
-        if self.multiplayer.home.as_ref() != Some(&home) {
-            self.multiplayer = Multiplayer {
-                home: Some(home.clone()),
-                ..Multiplayer::default()
-            };
-        }
-        if self.multiplayer.fresh {
+    /// A background read lands only on the state that asked for it, each picture built once.
+    /// A change that landed while it read (a newer generation) discards it: the next frame
+    /// reads again, so an edit made during the read is never lost.
+    fn finish_read(&mut self, identity: &Arc<()>, generation: u64, servers: Vec<Server>) {
+        if !self.reading || !Arc::ptr_eq(&self.identity, identity) {
             return;
         }
-        // A list that can't be read is the game's to report: the page shows it empty.
-        let _ = server_list::add_official(
-            &home,
-            &self.links.official_server,
-            &self.links.official_server_previous,
-        );
-        // A few servers and their 64×64 pictures: small enough to read while drawing.
-        self.multiplayer.list = server_list::List::load(&home)
-            .servers()
+        self.reading = false;
+        if generation != self.generation {
+            return;
+        }
+        self.list = servers
             .into_iter()
             .map(|s| {
                 let icon = s
@@ -56,16 +59,61 @@ impl Launcher {
                 (s, icon)
             })
             .collect();
-        self.multiplayer.fresh = true;
+        self.fresh = true;
+    }
+}
+
+impl Launcher {
+    /// Reads the selected instance's server list in the background when it is missing or of
+    /// another instance: servers.dat grows with every server the game saves, so it no longer
+    /// reads while drawing (upstream horizon #20354).
+    fn load_servers(&mut self, home: PathBuf, cx: &mut Context<Self>) {
+        if self.multiplayer.home.as_ref() != Some(&home) {
+            self.multiplayer = Multiplayer {
+                home: Some(home.clone()),
+                ..Multiplayer::default()
+            };
+        }
+        if self.multiplayer.fresh || self.multiplayer.reading {
+            return;
+        }
+        let identity = self.multiplayer.identity.clone();
+        let generation = self.multiplayer.generation;
+        self.multiplayer.reading = true;
+        let read = home.clone();
+        let official = self.links.official_server.clone();
+        let previous = self.links.official_server_previous.clone();
+        let task = cx.background_executor().spawn(async move {
+            // No .await while the lock is held, so the guard never crosses a suspension point
+            // and this future stays Send. Foreground edits take the same lock: a background
+            // add_official and an edit can't lose each other's write.
+            let _guard = SERVER_LIST_IO.lock().unwrap();
+            // A list that can't be read is the game's to report: the page shows it empty.
+            let _ = server_list::add_official(&read, &official, &previous);
+            server_list::List::load(&read).servers()
+        });
+        cx.spawn(async move |this, cx| {
+            let servers = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.multiplayer.finish_read(&identity, generation, servers);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn edit_servers(&mut self, edit: impl FnOnce(&mut server_list::List) -> Result<(), String>) {
         let Some(home) = self.multiplayer.home.clone() else {
             return;
         };
-        self.multiplayer.error = server_list::List::load_for_edit(&home)
-            .and_then(|mut list| edit(&mut list).and_then(|()| list.save(&home)))
-            .err();
+        self.multiplayer.error = {
+            // The background read's add_official takes the same lock: neither this edit nor
+            // that read-modify-write can lose the other's write.
+            let _guard = SERVER_LIST_IO.lock().unwrap();
+            server_list::List::load_for_edit(&home)
+                .and_then(|mut list| edit(&mut list).and_then(|()| list.save(&home)))
+                .err()
+        };
         self.multiplayer.confirm_remove = None;
         self.multiplayer.stale();
     }
@@ -82,13 +130,13 @@ impl Launcher {
         }
     }
 
-    /// How many servers the selected instance's list has.
-    pub(super) fn servers_count(&mut self) -> usize {
-        let Some(home) = self.selected_instance().map(|i| i.home.clone()) else {
-            return 0;
-        };
-        self.load_servers(home);
-        self.multiplayer.list.len()
+    /// How many servers the selected instance's list has; None while it is read.
+    pub(super) fn servers_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let home = self.selected_instance()?.home.clone();
+        self.load_servers(home, cx);
+        self.multiplayer
+            .fresh
+            .then_some(self.multiplayer.list.len())
     }
 
     /// Home's Multiplayer tab, for the selected instance: its button (beside the tabs) and its
@@ -96,7 +144,7 @@ impl Launcher {
     pub(super) fn multiplayer_section(&mut self, cx: &mut Context<Self>) -> Option<(Div, Div)> {
         let t = self.theme;
         let home = self.selected_instance()?.home.clone();
-        self.load_servers(home);
+        self.load_servers(home, cx);
         let actions = div().child(tab_action("server-add", "add server", &t).on_click(
             cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.multiplayer.adding = !this.multiplayer.adding;
@@ -255,5 +303,32 @@ impl Launcher {
                     ),
             )
             .child(actions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A change that lands while a read is in flight is never lost: the old snapshot is
+    /// discarded and the next frame reads again (QA1's p153 race).
+    #[test]
+    fn a_change_during_a_read_discards_the_old_snapshot_and_reads_again() {
+        let mut state = Multiplayer {
+            reading: true,
+            fresh: true,
+            ..Multiplayer::default()
+        };
+        let identity = state.identity.clone();
+        let generation = state.generation;
+        state.stale();
+        state.finish_read(&identity, generation, Vec::new());
+        assert!(!state.fresh, "the stale snapshot is discarded");
+        assert!(!state.reading, "the next frame reads again");
+        let generation = state.generation;
+        state.reading = true;
+        state.finish_read(&identity, generation, Vec::new());
+        assert!(state.fresh, "the follow-up read settles the page");
+        assert!(!state.reading);
     }
 }

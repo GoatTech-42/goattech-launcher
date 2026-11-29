@@ -122,10 +122,10 @@ impl Mods {
         self.home.clone().unwrap_or_else(backend::game_home)
     }
 
-    /// Reads the instance's worlds again; the world picked for data packs stays when it is
-    /// still there, else the last played.
+    /// Reads the instance's worlds again (names only: the page never shows a world's picture);
+    /// the world picked for data packs stays when it is still there, else the last played.
     fn read_worlds(&mut self) {
-        self.worlds = horizon_launcher::worlds::list(&self.home())
+        self.worlds = horizon_launcher::worlds::list_without_icons(&self.home())
             .into_iter()
             .map(|w| (w.path, w.name))
             .collect();

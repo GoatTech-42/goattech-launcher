@@ -9,10 +9,15 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Packs {
+    /// Switching away and back creates a different state, even for the same game folder.
+    identity: Arc<()>,
+    /// Bumped by every invalidation: a read that started before it carries an old snapshot.
+    generation: u64,
     home: Option<PathBuf>,
     resource: Vec<(Pack, Option<Arc<Image>>)>,
     shader: Vec<Pack>,
     fresh: bool,
+    reading: bool,
     /// The pack waiting for its removal to be confirmed: its kind and file.
     pub(super) confirm_remove: Option<(PackKind, String)>,
     /// What the last action did, or why it failed.
@@ -31,6 +36,38 @@ impl Packs {
 
     pub(super) fn stale(&mut self) {
         self.fresh = false;
+        self.generation += 1;
+    }
+
+    /// A background read lands only on the state that asked for it, each picture built once.
+    /// A change that landed while it read (a newer generation) discards it: the next frame
+    /// reads again, so an action taken during the read is never lost.
+    fn finish_read(
+        &mut self,
+        identity: &Arc<()>,
+        generation: u64,
+        resource: Vec<Pack>,
+        shader: Vec<Pack>,
+    ) {
+        if !self.reading || !Arc::ptr_eq(&self.identity, identity) {
+            return;
+        }
+        self.reading = false;
+        if generation != self.generation {
+            return;
+        }
+        self.resource = resource
+            .into_iter()
+            .map(|p| {
+                let icon = p
+                    .icon
+                    .clone()
+                    .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+                (p, icon)
+            })
+            .collect();
+        self.shader = shader;
+        self.fresh = true;
     }
 }
 
@@ -67,29 +104,37 @@ fn add_pack_files(
 }
 
 impl Launcher {
-    fn load_packs_list(&mut self, home: PathBuf) {
+    /// Reads the selected instance's pack lists in the background when they are missing or of
+    /// another instance: each pack's icon.png is read and re-encoded, so they no longer read
+    /// while drawing (upstream horizon #20354).
+    fn load_packs_list(&mut self, home: PathBuf, cx: &mut Context<Self>) {
         if self.game_packs.home.as_ref() != Some(&home) {
             self.game_packs = Packs {
                 home: Some(home.clone()),
                 ..Packs::default()
             };
         }
-        if self.game_packs.fresh {
+        if self.game_packs.fresh || self.game_packs.reading {
             return;
         }
-        // A few small reads per pack (pack.mcmeta, pack.png): fine while drawing.
-        self.game_packs.resource = packs::list(&home, PackKind::Resource)
-            .into_iter()
-            .map(|p| {
-                let icon = p
-                    .icon
-                    .clone()
-                    .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-                (p, icon)
-            })
-            .collect();
-        self.game_packs.shader = packs::list(&home, PackKind::Shader);
-        self.game_packs.fresh = true;
+        let identity = self.game_packs.identity.clone();
+        let generation = self.game_packs.generation;
+        self.game_packs.reading = true;
+        let read = home.clone();
+        let task = cx.background_executor().spawn(async move {
+            let resource = packs::list(&read, PackKind::Resource);
+            let shader = packs::list(&read, PackKind::Shader);
+            (resource, shader)
+        });
+        cx.spawn(async move |this, cx| {
+            let (resource, shader) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.game_packs
+                    .finish_read(&identity, generation, resource, shader);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn pack_action(&mut self, act: impl FnOnce(&std::path::Path) -> Result<String, String>) {
@@ -142,20 +187,20 @@ impl Launcher {
         .detach();
     }
 
-    /// How many resource and shader packs the selected instance has.
-    pub(super) fn packs_count(&mut self) -> usize {
-        let Some(home) = self.selected_instance().map(|i| i.home.clone()) else {
-            return 0;
-        };
-        self.load_packs_list(home);
-        self.game_packs.resource.len() + self.game_packs.shader.len()
+    /// How many resource and shader packs the selected instance has; None while they are read.
+    pub(super) fn packs_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let home = self.selected_instance()?.home.clone();
+        self.load_packs_list(home, cx);
+        self.game_packs
+            .fresh
+            .then_some(self.game_packs.resource.len() + self.game_packs.shader.len())
     }
 
     /// Home's Packs tab, for the selected instance: its buttons (beside the tabs) and its list.
     pub(super) fn packs_section(&mut self, cx: &mut Context<Self>) -> Option<(Div, Stateful<Div>)> {
         let t = self.theme;
         let home = self.selected_instance()?.home.clone();
-        self.load_packs_list(home.clone());
+        self.load_packs_list(home.clone(), cx);
         let actions = div()
             .flex()
             .items_center()
@@ -432,5 +477,26 @@ mod tests {
             assert!(current.fresh);
             assert!(current.confirm_remove.is_some());
         }
+    }
+    /// A change that lands while a read is in flight is never lost: the old snapshot is
+    /// discarded and the next frame reads again (QA1's p153 race).
+    #[test]
+    fn a_change_during_a_read_discards_the_old_snapshot_and_reads_again() {
+        let mut state = Packs {
+            reading: true,
+            fresh: true,
+            ..Packs::default()
+        };
+        let identity = state.identity.clone();
+        let generation = state.generation;
+        state.stale();
+        state.finish_read(&identity, generation, Vec::new(), Vec::new());
+        assert!(!state.fresh, "the stale snapshot is discarded");
+        assert!(!state.reading, "the next frame reads again");
+        let generation = state.generation;
+        state.reading = true;
+        state.finish_read(&identity, generation, Vec::new(), Vec::new());
+        assert!(state.fresh, "the follow-up read settles the page");
+        assert!(!state.reading);
     }
 }

@@ -623,6 +623,41 @@ fn a_directory_where_the_list_should_be_is_unreadable() {
     fs::remove_dir_all(&home).unwrap();
 }
 
+/// A picture bigger than the box comes out at the box's size, checked by decoding the result:
+/// the expected size is the game's own geometry, not fit_png's word for its output (upstream
+/// horizon #20354).
+#[test]
+fn a_big_server_picture_comes_out_at_the_box_size() {
+    let home = scratch("big-icon");
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(400, 200, image::Rgba([9, 8, 7, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let icon = base64::engine::general_purpose::STANDARD.encode(&png);
+    let root = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([(
+            "servers",
+            Tag::List(vec![Tag::compound([
+                ("name", s("Big")),
+                ("ip", s("big.example")),
+                ("icon", s(&icon)),
+            ])]),
+        )]),
+    };
+    fs::write(
+        home.join(FILE),
+        nbt::write_named(&root, Limits::default()).unwrap(),
+    )
+    .unwrap();
+    let list = List::load(&home).servers();
+    assert_eq!(list.len(), 1);
+    let bytes = list[0].icon.as_ref().expect("a real picture is kept");
+    let decoded = image::load_from_memory(bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (128, 64));
+    fs::remove_dir_all(&home).unwrap();
+}
+
 /// The bytes the bounded 1x1 fixture picture comes out as.
 fn fit1x1() -> Vec<u8> {
     crate::browser::images::fit_png(TINY_PNG.to_vec(), 128, 4096, 64 << 20).unwrap()

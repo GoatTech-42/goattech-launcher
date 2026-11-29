@@ -113,6 +113,30 @@ fn lists_what_each_world_is() {
     fs::remove_dir_all(&home).unwrap();
 }
 
+/// Callers that never show the picture don't pay for it: the same worlds, every icon None
+/// (upstream horizon #20354).
+#[test]
+fn listing_without_icons_skips_the_pictures() {
+    let home = scratch("no-icons");
+    let one = world(
+        &home,
+        "One",
+        vec![
+            ("LevelName", name("One")),
+            ("LastPlayed", Tag::Long(1_700_000_000_000)),
+        ],
+    );
+    fs::write(one.join("icon.png"), TINY_PNG).unwrap();
+    let with = list(&home);
+    let without = list_without_icons(&home);
+    assert_eq!(with.len(), 1);
+    assert!(with[0].icon.is_some(), "the plain list reads pictures");
+    assert_eq!(without.len(), 1);
+    assert_eq!(without[0].name, "One");
+    assert_eq!(without[0].icon, None, "no picture read or decoded");
+    fs::remove_dir_all(&home).unwrap();
+}
+
 #[test]
 fn a_backup_is_named_and_laid_out_as_vanillas() {
     let home = scratch("backup");

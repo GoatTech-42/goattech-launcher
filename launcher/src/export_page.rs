@@ -36,7 +36,7 @@ impl Launcher {
         let Some(i) = self.selected_instance() else {
             return;
         };
-        let worlds = horizon_launcher::worlds::list(&i.home)
+        let worlds = horizon_launcher::worlds::list_without_icons(&i.home)
             .into_iter()
             .map(|w| (w.folder, w.name, false))
             .collect();

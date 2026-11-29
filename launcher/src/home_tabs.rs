@@ -43,8 +43,8 @@ impl Launcher {
             tabs.push((HomeTab::Mods, self.instance_mods_count(cx)));
         }
         tabs.push((HomeTab::Worlds, self.worlds_count(cx)));
-        tabs.push((HomeTab::Multiplayer, Some(self.servers_count())));
-        tabs.push((HomeTab::Packs, Some(self.packs_count())));
+        tabs.push((HomeTab::Multiplayer, self.servers_count(cx)));
+        tabs.push((HomeTab::Packs, self.packs_count(cx)));
         let shots = self.screenshots_count();
         if shots > 0 {
             tabs.push((HomeTab::Screenshots, Some(shots)));

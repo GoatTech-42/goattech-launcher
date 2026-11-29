@@ -41,11 +41,21 @@ pub struct World {
 
 /// The worlds in a game folder's `saves/`, the last played first.
 pub fn list(home: &Path) -> Vec<World> {
+    list_with(home, true)
+}
+
+/// The same, without reading or decoding any `icon.png`: for callers that list worlds but
+/// never show the picture.
+pub fn list_without_icons(home: &Path) -> Vec<World> {
+    list_with(home, false)
+}
+
+fn list_with(home: &Path, icons: bool) -> Vec<World> {
     let mut worlds: Vec<World> = fs::read_dir(home.join("saves"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| read(&e.path()))
+        .filter_map(|e| read(&e.path(), icons))
         .collect();
     worlds.sort_by_key(|w| std::cmp::Reverse(w.last_played));
     worlds
@@ -79,7 +89,7 @@ fn last_played(millis: i64, changed: SystemTime) -> SystemTime {
     }
 }
 
-fn read(path: &Path) -> Option<World> {
+fn read(path: &Path, with_icon: bool) -> Option<World> {
     let dat = path.join("level.dat");
     let changed = fs::metadata(&dat).and_then(|m| m.modified()).ok()?;
     let folder = path.file_name()?.to_string_lossy().into_owned();
@@ -107,8 +117,12 @@ fn read(path: &Path) -> Option<World> {
         _ => "Survival",
     };
     let last_played = last_played(number(field("LastPlayed")), changed);
-    let icon = crate::browser::images::read_capped(&path.join("icon.png"), MAX_ICON)
-        .and_then(|bytes| crate::browser::images::fit_png(bytes, ICON_SIDE, 4096, 64 << 20));
+    let icon = with_icon
+        .then(|| {
+            crate::browser::images::read_capped(&path.join("icon.png"), MAX_ICON)
+                .and_then(|bytes| crate::browser::images::fit_png(bytes, ICON_SIDE, 4096, 64 << 20))
+        })
+        .flatten();
     Some(World {
         name: text(field("LevelName"))
             .filter(|n| !n.trim().is_empty())
