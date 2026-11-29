@@ -124,6 +124,26 @@ jobs:
             || { echo "FAIL: data deny all"; exit 1; }
           timeout 60 "$BIN" settings opening-animation off > "$XDG_PICTURES_DIR/settings-opening-off.txt" 2>&1 \
             || { echo "FAIL: settings opening-animation off"; exit 1; }
+          # The owner gate's sheet ("sign in to play") covers every page of a fresh home until its
+          # notice is marked read, and no CLI command does that. So set that one flag in this
+          # synthetic home's settings.json (a plain bool, backend.rs owner_notice_seen). The
+          # launcher's own save merges into the file, so the CLI answers above stay.
+          set_setting() {
+            python3 - "$HORIZON_LAUNCHER_HOME/settings.json" "$1" "$2" <<'PY'
+          import json, sys
+          path, key, raw = sys.argv[1:4]
+          try:
+              with open(path) as f:
+                  data = json.load(f)
+          except FileNotFoundError:
+              data = {}
+          data[key] = json.loads(raw)
+          with open(path, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+          set_setting owner_notice_seen true
+          cp "$HORIZON_LAUNCHER_HOME/settings.json" "$XDG_PICTURES_DIR/settings-dark.json"
           # Play, then four more stills 0.6 s apart: shows whether the player moves, not how smoothly.
           start_cage play
           find_sock play
@@ -133,11 +153,21 @@ jobs:
           done
           WAYLAND_DISPLAY="$sock" timeout 20 wlr-randr > "$XDG_PICTURES_DIR/wlr-randr.txt" 2>&1 || true
           stop_cage
-          for page in instances mods servers versions notes settings specimen new-instance; do
+          for page in instances mods servers versions notes settings specimen new-instance sign-in edit-instance worlds packs; do
             export HORIZON_LAUNCHER_PAGE="$page"
             start_cage "page-$page"
             find_sock "page-$page"
             sleep 10; live "page-$page"; cap "frame-page-$page.png"
+            stop_cage
+          done
+          # Phase 3, the same synthetic home with the light look, a few pages (appearance is a
+          # Settings choice with no CLI word: "appearance":"light" in settings.json).
+          set_setting appearance '"light"'
+          for page in play instances settings specimen sign-in; do
+            export HORIZON_LAUNCHER_PAGE="$page"
+            start_cage "light-$page"
+            find_sock "light-$page"
+            sleep 10; live "light-$page"; cap "frame-light-$page.png"
             stop_cage
           done
           unset HORIZON_LAUNCHER_PAGE
