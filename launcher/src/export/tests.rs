@@ -445,3 +445,23 @@ fn a_linked_folder_is_left_out_of_the_walk_and_a_linked_file_goes_in() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+/// A world whose folder is a link is refused with its name, not exported as an empty world.
+#[cfg(unix)]
+#[test]
+fn a_world_that_is_a_link_is_refused() {
+    use std::os::unix::fs::symlink;
+    let root = scratch("world-link");
+    let home = root.join("home");
+    put(&root.join("elsewhere/level.dat"), b"x");
+    put(&home.join("saves/Real/level.dat"), b"x");
+    symlink(root.join("elsewhere"), home.join("saves/Linked")).unwrap();
+    assert!(world_dir(&home, "Pack", "Real").is_ok());
+    let e = world_dir(&home, "Pack", "Linked").unwrap_err();
+    assert!(e.contains("Linked") && e.contains("link"), "{e}");
+    assert_eq!(
+        world_dir(&home, "Pack", "Missing").unwrap_err(),
+        "Pack has no world Missing."
+    );
+    let _ = fs::remove_dir_all(root);
+}

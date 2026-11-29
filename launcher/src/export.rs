@@ -106,10 +106,7 @@ pub fn export(
         walk(home, &home.join(folder), &[], &mut files);
     }
     for world in worlds {
-        let dir = home.join("saves").join(world);
-        if world.contains(['/', '\\']) || !dir.join("level.dat").is_file() {
-            return Err(format!("{name} has no world {world}."));
-        }
+        let dir = world_dir(home, name, world)?;
         walk(home, &dir, &PER_PLAYER, &mut files);
     }
     let linked: Vec<&Linked> = match format {
@@ -198,6 +195,21 @@ fn index(name: &str, linked: &[&Linked]) -> serde_json::Value {
         "files": files,
         "dependencies": { "minecraft": GAME },
     })
+}
+
+/// The folder of the world `world` in `home`'s saves. A world whose folder is a link is refused:
+/// the walk leaves linked folders out, so it would go out as an empty world.
+fn world_dir(home: &Path, name: &str, world: &str) -> Result<PathBuf, String> {
+    let dir = home.join("saves").join(world);
+    if world.contains(['/', '\\']) || !dir.join("level.dat").is_file() {
+        return Err(format!("{name} has no world {world}."));
+    }
+    if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "The world {world} of {name} is a link to another folder, so it can't be exported."
+        ));
+    }
+    Ok(dir)
 }
 
 /// Every file under `dir`, relative to `home` with `/`, leaving out the names in `skip` at
