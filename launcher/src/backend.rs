@@ -710,10 +710,33 @@ pub fn mod_api_level(tag: &str) -> u32 {
     level
 }
 
-/// The mod API level in the game program at `path`: its mark's, else 0.
+/// The mod API level in the game program at `path`: its mark's, else 0. The mark is 27
+/// bytes and can sit anywhere in the program, so the program is scanned in windows of a
+/// mebibyte, 26 bytes carried over each seam so a straddling mark is still found, never
+/// held whole.
 fn program_mod_api_level(path: &Path) -> u32 {
-    let program = fs::read(path).unwrap_or_default();
-    horizon_mods::api_level::read_mark(&program).unwrap_or(0)
+    use std::io::Read;
+    const WINDOW: u64 = 1 << 20;
+    let overlap = horizon_mods::api_level::MARK.len() - 1;
+    let Ok(mut file) = fs::File::open(path) else {
+        return 0;
+    };
+    let mut tail: Vec<u8> = Vec::new();
+    loop {
+        let mut body = Vec::new();
+        if (&mut file).take(WINDOW).read_to_end(&mut body).is_err() {
+            return 0;
+        }
+        if body.is_empty() {
+            return 0;
+        }
+        let mut hay = std::mem::take(&mut tail);
+        hay.extend_from_slice(&body);
+        if let Some(level) = horizon_mods::api_level::read_mark(&hay) {
+            return level;
+        }
+        tail = hay[hay.len().saturating_sub(overlap)..].to_vec();
+    }
 }
 
 /// Installed versions, newest tag first.
@@ -6300,6 +6323,57 @@ pub fn {f}("
         fs::write(dir.join("eula.txt"), past).unwrap();
         assert!(!eula_agreed(&dir), "one past the cap");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The mod API mark is found scanning the program in windows, never held whole: at either
+    /// window edge, straddling the seam, the first of two, never past a failed read.
+    #[test]
+    fn the_mod_api_level_scan_is_bounded() {
+        use horizon_mods::api_level::MARK;
+        // The production scan's window; duplicated here so the boundary rows pin it.
+        const WINDOW: usize = 1 << 20;
+        let dir =
+            std::env::temp_dir().join(format!("horizon-launcher-apilevel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("client");
+        let mark = |level: u32| {
+            let mut m = MARK;
+            m[22..26].copy_from_slice(format!("{level:04}").as_bytes());
+            m
+        };
+        let with_mark_at = |at: usize, level: u32, tail: usize| {
+            let mut bytes = vec![0u8; at + MARK.len() + tail];
+            bytes[at..at + MARK.len()].copy_from_slice(&mark(level));
+            bytes
+        };
+        // A sub-window program, mark at the start, the middle and the end.
+        for at in [0, 1000, WINDOW - 100 - MARK.len()] {
+            std::fs::write(&program, with_mark_at(at, 7, 100)).unwrap();
+            assert_eq!(program_mod_api_level(&program), 7, "mark at {at}");
+        }
+        // Exactly at the window boundary on both sides, and straddling the seam.
+        for at in [WINDOW, WINDOW - MARK.len(), WINDOW - 10] {
+            std::fs::write(&program, with_mark_at(at, 5, 10)).unwrap();
+            assert_eq!(program_mod_api_level(&program), 5, "mark at {at}");
+        }
+        // The first of two marks wins, as the whole-read scan found the leftmost.
+        let mut two = with_mark_at(10, 3, 0);
+        two.extend_from_slice(&mark(9));
+        std::fs::write(&program, &two).unwrap();
+        assert_eq!(program_mod_api_level(&program), 3, "the first mark wins");
+        // No mark in a program of several windows: 0, and the scan ends.
+        std::fs::write(&program, vec![0u8; 2 * WINDOW + 7]).unwrap();
+        assert_eq!(program_mod_api_level(&program), 0, "no mark");
+        // A read that fails before any mark is 0, as the whole read's error was: a directory
+        // opens but does not read. One kept divergence from the whole read: a mark found in
+        // an earlier window is a true answer, so it stands even when a later window fails to
+        // read, where the whole read discarded everything on any error. There is no portable
+        // way to fail a file's second read from a test, so that divergence is stated, not
+        // exercised.
+        assert_eq!(program_mod_api_level(&dir), 0, "unreadable");
+        assert_eq!(program_mod_api_level(&dir.join("nope")), 0, "missing");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
