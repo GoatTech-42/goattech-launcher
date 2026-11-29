@@ -1441,3 +1441,119 @@ fn missing_import_source_keeps_the_copy_context_and_source_path() {
     assert!(!destination.exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+/// `skeleton` grown to exactly the settings cap by padding its `"@@"` marker into one long
+/// string value: still valid JSON. `over` is one byte past it.
+fn at_cap(skeleton: &str) -> String {
+    let fixed = skeleton.replace("\"@@\"", "\"\"");
+    let pad = crate::untrusted::MAX_SETTINGS as usize - fixed.len();
+    let out = fixed.replacen("\"\"", &format!("\"{}\"", "x".repeat(pad)), 1);
+    assert_eq!(out.len() as u64, crate::untrusted::MAX_SETTINGS);
+    out
+}
+
+fn over(skeleton: &str) -> String {
+    format!("{} ", at_cap(skeleton))
+}
+
+#[test]
+fn past_the_cap_a_metadata_file_reads_as_no_instance() {
+    let root = scratch("past-cap");
+
+    // The official launcher: launcher_profiles.json past the cap is no profiles.
+    let official = root.join("official");
+    let profiles = r#"{"profiles":{"a":{"name":"@@","type":"custom","lastVersionId":"1.21.1"}}}"#;
+    write(&official.join("launcher_profiles.json"), &at_cap(profiles));
+    assert_eq!(official_profiles(&official).len(), 1, "at the cap");
+    write(&official.join("launcher_profiles.json"), &over(profiles));
+    assert!(
+        official_profiles(&official).is_empty(),
+        "past the cap: no profiles"
+    );
+
+    // A loader profile whose version file is past the cap: the id stands, no loader named.
+    let fid = "fabric-loader-0.16.9-1.21.1";
+    write(
+        &official.join("launcher_profiles.json"),
+        &format!(r#"{{"profiles":{{"a":{{"name":"F","lastVersionId":"{fid}"}}}}}}"#),
+    );
+    let vjson = r#"{"inheritsFrom":"1.21.1","_pad":"@@"}"#;
+    write(
+        &official.join(format!("versions/{fid}/{fid}.json")),
+        &at_cap(vjson),
+    );
+    let f = official_profiles(&official);
+    assert_eq!(f[0].minecraft.as_deref(), Some("1.21.1"), "at the cap");
+    assert_eq!(f[0].loader.as_ref().map(|l| l.name), Some("fabric"));
+    write(
+        &official.join(format!("versions/{fid}/{fid}.json")),
+        &over(vjson),
+    );
+    let f = official_profiles(&official);
+    assert_eq!(
+        f[0].minecraft.as_deref(),
+        Some(fid),
+        "past the cap the id stands"
+    );
+    assert_eq!(f[0].loader, None, "past the cap: no loader named");
+
+    // Prism/MultiMC: mmc-pack.json is required; instance.cfg only enriches.
+    let prism = root.join("prism/instances/Big");
+    let pack = r#"{"components":[{"uid":"net.minecraft","version":"@@"}]}"#;
+    write(&prism.join("mmc-pack.json"), &at_cap(pack));
+    fs::create_dir_all(prism.join("minecraft")).unwrap();
+    assert!(
+        prism_instance(&prism, "Prism Launcher").is_some(),
+        "at the cap"
+    );
+    write(&prism.join("mmc-pack.json"), &over(pack));
+    assert!(
+        prism_instance(&prism, "Prism Launcher").is_none(),
+        "past the cap: no instance"
+    );
+    write(&prism.join("mmc-pack.json"), &at_cap(pack));
+    let ini = "[General]\nname=\n";
+    let cfg_at = format!(
+        "[General]\nname={}\n",
+        "y".repeat(crate::untrusted::MAX_SETTINGS as usize - ini.len())
+    );
+    assert_eq!(cfg_at.len() as u64, crate::untrusted::MAX_SETTINGS);
+    write(&prism.join("instance.cfg"), &cfg_at);
+    let f = prism_instance(&prism, "Prism Launcher").unwrap();
+    assert_eq!(
+        f.name.len(),
+        crate::untrusted::MAX_SETTINGS as usize - ini.len(),
+        "at the cap the name is whole"
+    );
+    write(&prism.join("instance.cfg"), &format!("{cfg_at}y"));
+    let f = prism_instance(&prism, "Prism Launcher").unwrap();
+    assert_eq!(f.name, "Big", "past the cap the folder names it");
+    assert_eq!(f.notes, None, "past the cap: no notes");
+
+    // ATLauncher: instance.json is required.
+    let atl = root.join("atl/instances/BigAtl");
+    let ajson = r#"{"id":"1.21.1","launcher":{"name":"@@"}}"#;
+    write(&atl.join("instance.json"), &at_cap(ajson));
+    assert!(atlauncher_instance(&atl).is_some(), "at the cap");
+    write(&atl.join("instance.json"), &over(ajson));
+    assert!(
+        atlauncher_instance(&atl).is_none(),
+        "past the cap: no instance"
+    );
+
+    // The CurseForge app: minecraftinstance.json only enriches the game folder find.
+    let cf = root.join("cf/Instances/BigCF");
+    fs::create_dir_all(cf.join("saves")).unwrap();
+    let cjson = r#"{"gameVersion":"1.21.1","baseModLoader":{"name":"forge-47.2.0"},"_pad":"@@"}"#;
+    write(&cf.join("minecraftinstance.json"), &at_cap(cjson));
+    let f = curseforge_instances(&root.join("cf"));
+    assert_eq!(f[0].minecraft.as_deref(), Some("1.21.1"), "at the cap");
+    assert_eq!(f[0].loader.as_ref().map(|l| l.name), Some("forge"));
+    write(&cf.join("minecraftinstance.json"), &over(cjson));
+    let f = curseforge_instances(&root.join("cf"));
+    assert_eq!(f.len(), 1, "the folder still imports");
+    assert_eq!(f[0].minecraft, None, "past the cap: no version from it");
+    assert_eq!(f[0].loader, None, "past the cap: no loader from it");
+
+    fs::remove_dir_all(&root).unwrap();
+}

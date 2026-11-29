@@ -121,6 +121,14 @@ fn loader_of_uid(uid: &str) -> Option<&'static str> {
     }
 }
 
+/// The text of another launcher's settings or metadata file (INI or JSON, kilobytes in
+/// practice), capped like every read of a file its folder owns (untrusted.rs): past the
+/// settings cap it is unreadable, so the scan reads the folder as holding no importable
+/// instance there, never read whole. An import only ever reads another launcher's folder.
+fn read_meta(path: &Path) -> Option<String> {
+    crate::untrusted::read_string_capped(path, crate::untrusted::MAX_SETTINGS).ok()
+}
+
 /// `key=value` of an INI file's lines, outside any section or in `[General]`.
 fn ini_value(text: &str, key: &str) -> Option<String> {
     let mut section = "";
@@ -143,8 +151,7 @@ fn ini_value(text: &str, key: &str) -> Option<String> {
 
 /// One Prism or MultiMC instance folder.
 pub fn prism_instance(dir: &Path, launcher: &'static str) -> Option<Found> {
-    let pack: Value =
-        serde_json::from_str(&fs::read_to_string(dir.join("mmc-pack.json")).ok()?).ok()?;
+    let pack: Value = serde_json::from_str(&read_meta(&dir.join("mmc-pack.json"))?).ok()?;
     let components = pack["components"].as_array()?;
     let version = |uid: &str| {
         components
@@ -165,7 +172,7 @@ pub fn prism_instance(dir: &Path, launcher: &'static str) -> Option<Found> {
         .map(|g| dir.join(g))
         .find(|g| g.is_dir())
         .unwrap_or_else(|| dir.join("minecraft"));
-    let cfg = fs::read_to_string(dir.join("instance.cfg")).ok();
+    let cfg = read_meta(&dir.join("instance.cfg"));
     let folder = dir.file_name()?.to_string_lossy().into_owned();
     let name = cfg
         .as_deref()
@@ -268,8 +275,7 @@ pub fn prism_instances(root: &Path, launcher: &'static str) -> Vec<Found> {
 /// `1.20.1-forge-47.3.0`).
 fn official_version(root: &Path, id: &str) -> (String, Option<Loader>) {
     let file = root.join("versions").join(id).join(format!("{id}.json"));
-    let parent = fs::read_to_string(file)
-        .ok()
+    let parent = read_meta(&file)
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v["inheritsFrom"].as_str().map(String::from));
     let Some(minecraft) = parent else {
@@ -294,7 +300,7 @@ fn official_version(root: &Path, id: &str) -> (String, Option<Loader>) {
 
 /// The official launcher's profiles in its folder `root`.
 pub fn official_profiles(root: &Path) -> Vec<Found> {
-    let Some(text) = fs::read_to_string(root.join("launcher_profiles.json")).ok() else {
+    let Some(text) = read_meta(&root.join("launcher_profiles.json")) else {
         return Vec::new();
     };
     let Ok(json) = serde_json::from_str::<Value>(&text) else {
@@ -376,7 +382,7 @@ fn game_folders(dir: &Path, launcher: &'static str) -> Vec<Found> {
 /// The CurseForge app's own record beside the game folder: the Minecraft version and the mod
 /// loader (`"baseModLoader": {"name": "forge-47.2.0"}`), when it says them.
 fn read_curseforge_json(found: &mut Found) {
-    let Ok(text) = fs::read_to_string(found.game.join("minecraftinstance.json")) else {
+    let Some(text) = read_meta(&found.game.join("minecraftinstance.json")) else {
         return;
     };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -430,7 +436,7 @@ fn atlauncher_loader(launcher: &Value) -> Option<Loader> {
 /// An ATLauncher instance: the folder holding an `instance.json` that has an `id` (the Minecraft
 /// version) and a `launcher` object. The folder is the game folder.
 pub fn atlauncher_instance(dir: &Path) -> Option<Found> {
-    let text = fs::read_to_string(dir.join("instance.json")).ok()?;
+    let text = read_meta(&dir.join("instance.json"))?;
     let json: Value = serde_json::from_str(&text).ok()?;
     let minecraft = json.get("id")?.as_str()?.trim();
     let launcher = json.get("launcher").filter(|l| l.is_object())?;
