@@ -626,8 +626,8 @@ impl Launcher {
                         .children(note.map(|s| {
                             shell::text(theme::night::CAPTION, shell::c(n.muted))
                                 .font_family(theme::MONO)
-                                .text_size(px(13.))
-                                .line_height(px(17.))
+                                .text_size(px(theme::chrome(13.)))
+                                .line_height(px(theme::chrome(17.)))
                                 .child(tr(s).to_string())
                         })),
                 )
