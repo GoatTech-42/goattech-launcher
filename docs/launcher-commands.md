@@ -2,7 +2,7 @@
 
 <!-- Generated from launcher/src/cli.rs by cli_tools::markdown(); a test fails when this file is out of date. Update it with: HORIZON_WRITE_DOCS=1 cargo test --manifest-path launcher/Cargo.toml the_launcher_reference -->
 
-Every command of `horizon-launcher`, and the tool `horizon-launcher mcp` offers for it. A tool's arguments are the command's, in snake_case. A tool runs the command with `--json` and returns what it printed. The tools that change the player's things for good need `confirm: true`. The tools that send something or reach other people say "only when the player asks". The game's own tools, `game_*`, are in [horizon-ctl-commands.md](horizon-ctl-commands.md). With No AI on, `mcp` and `agent-config` are hidden and refuse; every other command stays. See [agent-control.md](agent-control.md#no-ai).
+Every command of `horizon-launcher`, and the tool `horizon-launcher mcp` offers for it. A tool's arguments are the command's, in snake_case. A tool runs the command with `--json` and returns what it printed. The tools that change the player's things for good need `confirm: true`. The tools that send something or reach other people say "only when the player asks"; those that send something off this computer or allow it to be sent (`share_log`, `data_allow`, `data_send`, `data_bug`, `data_benchmark`) also need `confirm: true`. The game's own tools, `game_*`, are in [horizon-ctl-commands.md](horizon-ctl-commands.md). With No AI on, `mcp` and `agent-config` are hidden and refuse; every other command stays. See [agent-control.md](agent-control.md#no-ai).
 
 ## `horizon-launcher completions`
 
@@ -249,7 +249,7 @@ Upload an instance's latest.log to mclo.gs (a paste service for Minecraft logs) 
 
 - `--instance`: The instance (default: the selected one)
 
-MCP: `share_log`, only when the player asks.
+MCP: `share_log`, only when the player asks, needs `confirm: true`.
 
 ## `horizon-launcher unshare-log`
 
@@ -308,7 +308,7 @@ Turn kinds on: performance, crashes, bugs, benchmarks, or all.
 
 - `KINDS`
 
-MCP: `data_allow`, only when the player asks.
+MCP: `data_allow`, only when the player asks, needs `confirm: true`.
 
 ## `horizon-launcher data deny`
 
@@ -342,7 +342,7 @@ Send what is waiting now.
 
     horizon-launcher data send
 
-MCP: `data_send`, only when the player asks.
+MCP: `data_send`, only when the player asks, needs `confirm: true`.
 
 ## `horizon-launcher data bug`
 
@@ -354,7 +354,7 @@ Send a bug report you write; it is printed first, as it would leave.
 - `--log`: Add the end of the game's log (scrubbed, without chat)
 - `--yes`: Send without asking
 
-MCP: `data_bug`, only when the player asks.
+MCP: `data_bug`, only when the player asks, needs `confirm: true`.
 
 ## `horizon-launcher data benchmark`
 
@@ -365,7 +365,7 @@ Upload a benchmark report (docs/benchmark-report.md); it is printed first.
 - `FILE`
 - `--yes`
 
-MCP: `data_benchmark`, only when the player asks.
+MCP: `data_benchmark`, only when the player asks, needs `confirm: true`.
 
 ## `horizon-launcher instance list`
 

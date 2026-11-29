@@ -252,7 +252,10 @@ turn the switch off.
   `openWorldHint`, and its description says "only when the player asks". In the game these are
   `connect`, `lan`, `friends`, `chat` and `command`; in the launcher, `data allow`, `data send`,
   `data bug`, `data benchmark` and `servers create`. `play`'s `join` argument says the same.
-  Telemetry stays opt-in, and only `data allow` turns it on.
+  Telemetry stays opt-in, and only `data allow` turns it on. In the launcher, the ones that send
+  something off the computer or allow it to be sent (`share-log`, `data allow`, `data send`,
+  `data bug`, `data benchmark`) also need `confirm: true` over MCP (`cli_tools::SEND_CONFIRM`);
+  `data deny` and `servers create` do not.
 - **No secrets.** No surface returns tokens, session files, keychain entries or invite secrets
   the player didn't ask to share:
   - accounts are names and UUIDs;

@@ -84,6 +84,18 @@ pub const OPEN_WORLD: &[&str] = &[
     "share-log",
 ];
 
+/// The ones of those that put something off this computer or switch what may leave it on: they
+/// need `confirm: true`, so text an agent read (a readme, a log, a page) cannot steer it into
+/// sending or consenting on its own. The gate is per command. `data deny` only reduces what
+/// leaves and stays free; `servers create` reaches no one and keeps "only when the player asks".
+pub const SEND_CONFIRM: &[&str] = &[
+    "data allow",
+    "data send",
+    "data bug",
+    "data benchmark",
+    "share-log",
+];
+
 /// A generated tool: its name, the CLI words it runs and the clap command behind them.
 pub struct Tool {
     pub name: String,
@@ -178,6 +190,13 @@ impl Tool {
             );
             required.push("confirm".into());
         }
+        if SEND_CONFIRM.contains(&self.words().as_str()) {
+            props.insert(
+                "confirm".into(),
+                json!({ "type": "boolean", "description": "true once the player agreed: it sends something off this computer or allows it to be sent" }),
+            );
+            required.push("confirm".into());
+        }
         if self.words() == "settings" {
             props.insert(
                 "confirm".into(),
@@ -207,6 +226,14 @@ impl Tool {
         if self.destructive() && args.get("confirm").and_then(Value::as_bool) != Some(true) {
             return Err(format!(
                 "{} cannot be undone: ask the player, then call it with confirm: true",
+                self.name
+            ));
+        }
+        if SEND_CONFIRM.contains(&self.words().as_str())
+            && args.get("confirm").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(format!(
+                "{} sends something off this computer or allows it to be sent: ask the player, then call it with confirm: true",
                 self.name
             ));
         }
@@ -318,7 +345,7 @@ fn markdown() -> String {
 Every command of `horizon-launcher`, and the tool `horizon-launcher mcp` offers for it. A tool's \
 arguments are the command's, in snake_case. A tool runs the command with `--json` and returns what it printed. \
 The tools that change the player's things for good need `confirm: true`. \
-The tools that send something or reach other people say \"only when the player asks\". \
+The tools that send something or reach other people say \"only when the player asks\"; those that send something off this computer or allow it to be sent (`share_log`, `data_allow`, `data_send`, `data_bug`, `data_benchmark`) also need `confirm: true`. \
 The game's own tools, `game_*`, are in [horizon-ctl-commands.md](horizon-ctl-commands.md). \
 With No AI on, `mcp` and `agent-config` are hidden and refuse; every other command stays. See [agent-control.md](agent-control.md#no-ai).\n\n",
     );
@@ -371,6 +398,8 @@ With No AI on, `mcp` and `agent-config` are hidden and refuse; every other comma
             let mut text = format!("`{}`", tool_name(&path));
             if DESTRUCTIVE.contains(&words.as_str()) {
                 text += ", needs `confirm: true`";
+            } else if SEND_CONFIRM.contains(&words.as_str()) {
+                text += ", only when the player asks, needs `confirm: true`";
             } else if OPEN_WORLD.contains(&words.as_str()) {
                 text += ", only when the player asks";
             } else if words == "settings" {
@@ -525,6 +554,37 @@ mod tests {
                 tool.name
             );
         }
+    }
+
+    #[test]
+    fn the_tools_that_send_data_off_the_computer_need_confirm() {
+        for (name, call) in [
+            ("share_log", json!({})),
+            ("data_allow", json!({ "kinds": ["crashes"] })),
+            ("data_send", json!({})),
+            ("data_bug", json!({ "text": "it crashed" })),
+            ("data_benchmark", json!({ "file": "b.md" })),
+        ] {
+            let t = tool(name);
+            assert_eq!(t.describe()["annotations"]["openWorldHint"], true, "{name}");
+            assert!(t.describe()["inputSchema"]["properties"]["confirm"].is_object());
+            assert!(t.argv(&call).unwrap_err().contains("confirm"), "{name}");
+            for no in [json!("true"), json!(1), json!(false), json!(null)] {
+                let mut call = call.clone();
+                call["confirm"] = no.clone();
+                assert!(
+                    t.argv(&call).unwrap_err().contains("confirm"),
+                    "{name} {no}"
+                );
+            }
+            let mut sure = call.clone();
+            sure["confirm"] = json!(true);
+            assert!(t.argv(&sure).is_ok(), "{name}");
+        }
+        // Switching a kind off only reduces what leaves; creating a server reaches no one.
+        assert!(tool("data_deny").argv(&json!({ "kinds": ["all"] })).is_ok());
+        assert!(tool("data_status").argv(&json!({})).is_ok());
+        assert!(tool("servers_create").argv(&json!({ "name": "S" })).is_ok());
     }
 
     #[test]
