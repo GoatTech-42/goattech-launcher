@@ -112,3 +112,38 @@ fn shares_and_deletes_through_the_paste_api() {
     );
     std::env::remove_var(PASTE_ENV);
 }
+
+/// horizon-player.txt is the game folder's own file: a short one names the player; past the
+/// settings read cap it is unreadable and names no one, never read whole.
+#[test]
+fn the_player_name_read_is_capped() {
+    let dir = std::env::temp_dir().join(format!(
+        "horizon-launcher-playername-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let home: &Path = dir.as_path();
+    std::fs::write(dir.join("horizon-player.txt"), "steve47\n").unwrap();
+    assert!(
+        names(&[home]).iter().any(|n| n == "steve47"),
+        "a short file names its player"
+    );
+    std::fs::write(dir.join("horizon-player.txt"), b"\xff\xfe").unwrap();
+    assert!(!names(&[home]).iter().any(|n| n.len() > 64), "not UTF-8");
+    let at = "x".repeat(crate::untrusted::MAX_SETTINGS as usize - 1) + "\n";
+    assert_eq!(at.len() as u64, crate::untrusted::MAX_SETTINGS);
+    std::fs::write(dir.join("horizon-player.txt"), &at).unwrap();
+    assert!(
+        names(&[home])
+            .iter()
+            .any(|n| n.len() as u64 == crate::untrusted::MAX_SETTINGS - 1),
+        "at the cap the whole file is the name"
+    );
+    std::fs::write(dir.join("horizon-player.txt"), format!("{at}x")).unwrap();
+    assert!(
+        !names(&[home]).iter().any(|n| n.len() > 1024),
+        "one past the cap names no one"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

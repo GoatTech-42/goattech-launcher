@@ -36,7 +36,12 @@ pub fn names(homes: &[&Path]) -> Vec<String> {
     let mut names: Vec<String> = accounts.accounts.into_iter().map(|a| a.name).collect();
     names.extend(accounts.offline);
     for home in homes {
-        if let Ok(name) = std::fs::read_to_string(home.join("horizon-player.txt")) {
+        // The game folder owns this file, so the read is capped like every read of one
+        // (untrusted.rs): past the settings cap it is unreadable and names no one.
+        if let Ok(name) = crate::untrusted::read_string_capped(
+            &home.join("horizon-player.txt"),
+            crate::untrusted::MAX_SETTINGS,
+        ) {
             names.push(name.trim().to_string());
         }
     }
