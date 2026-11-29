@@ -917,5 +917,7 @@
   "off in this configuration. separate from the switches above.": "off in this configuration. separate from the switches above.",
   "on by default while playing. only configuration turns it off.": "on by default while playing. only configuration turns it off.",
   "reports you send, with a log only if you add one.": "reports you send, with a log only if you add one.",
-  "session performance, hardware and game settings.": "session performance, hardware and game settings."
+  "session performance, hardware and game settings.": "session performance, hardware and game settings.",
+  "{version} is no longer on this computer.": "{version} 已不在此计算机上。",
+  "Your Minecraft {version} files are incomplete ({file} is missing).": "你的 Minecraft {version} 文件不完整（缺少 {file}）。"
 }
