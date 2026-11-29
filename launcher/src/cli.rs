@@ -4083,7 +4083,7 @@ fn worlds(action: WorldsCmd, as_json: bool) -> Result<(), String> {
             .map_or(0, |d| d.as_millis() as u64);
         serde_json::json!({
             "folder": w.folder, "name": w.name, "mode": w.mode, "version": w.version,
-            "last_played_ms": millis, "size": w.size, "path": w.path, "icon": w.icon,
+            "last_played_ms": millis, "size": w.size, "path": w.path, "icon": w.icon.is_some(),
         })
     };
     match action {

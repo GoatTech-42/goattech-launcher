@@ -269,12 +269,10 @@ pub fn fit_png(bytes: Vec<u8>, side: u32, max_side: u32, max_alloc: u64) -> Opti
 /// An image file's bytes, never more than `limit`: the read itself is bounded, so the file
 /// growing between any size check and the read cannot make this return more; over the limit is
 /// no image at all (None). Untrusted files only ever reach [`fit_png`]'s decode limits after
-/// this gate.
+/// this gate. The one bounded-read implementation is [`crate::untrusted::read_capped`]; this
+/// is its Option façade.
 pub fn read_capped(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let mut file = fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    file.by_ref().take(limit + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= limit).then_some(bytes)
+    crate::untrusted::read_capped(path, limit).ok()
 }
 
 /// Vanilla Minecraft's mark: a grass block drawn from the player's own prepared game files

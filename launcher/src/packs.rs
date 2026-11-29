@@ -102,7 +102,8 @@ fn read(path: &Path, kind: Kind, on: &[String]) -> Option<Pack> {
             (
                 file.clone(),
                 plain(&meta["pack"]["description"]),
-                entry(path, "pack.png"),
+                entry(path, "pack.png")
+                    .and_then(|png| crate::browser::images::fit_png(png, 128, 4096, 64 << 20)),
             )
         }
         Kind::Shader if path.join(SHADER_MANIFEST).is_file() || ext(SHADER_PACKAGE) => {

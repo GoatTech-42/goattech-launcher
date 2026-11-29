@@ -14,6 +14,11 @@ const LOCK: &str = "session.lock";
 /// A real level.dat is kilobytes, heavily modded rarely past a megabyte: past 16 MiB
 /// compressed the file is treated as corrupt (upstream horizon #20120).
 const MAX_LEVEL_DAT: u64 = 16 << 20;
+/// icon.png: a real one is a 64x64 PNG of a few kilobytes. Past 4 MiB the file is no icon;
+/// whatever passes decodes under limits and pre-sizes to the row's slot (upstream horizon
+/// #20354).
+const MAX_ICON: u64 = 4 << 20;
+const ICON_SIDE: u32 = 128;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {
@@ -30,8 +35,8 @@ pub struct World {
     pub version: Option<String>,
     /// Bytes on disk, every file in its folder.
     pub size: u64,
-    /// `icon.png`, the picture the game took of it.
-    pub icon: Option<PathBuf>,
+    /// `icon.png`, the picture the game took of it: bounded and pre-sized PNG bytes.
+    pub icon: Option<Vec<u8>>,
 }
 
 /// The worlds in a game folder's `saves/`, the last played first.
@@ -102,7 +107,8 @@ fn read(path: &Path) -> Option<World> {
         _ => "Survival",
     };
     let last_played = last_played(number(field("LastPlayed")), changed);
-    let icon = path.join("icon.png");
+    let icon = crate::browser::images::read_capped(&path.join("icon.png"), MAX_ICON)
+        .and_then(|bytes| crate::browser::images::fit_png(bytes, ICON_SIDE, 4096, 64 << 20));
     Some(World {
         name: text(field("LevelName"))
             .filter(|n| !n.trim().is_empty())
@@ -113,7 +119,7 @@ fn read(path: &Path) -> Option<World> {
         last_played,
         version: text(field("Version").and_then(|v| v.get("Name"))),
         size: size(path),
-        icon: icon.is_file().then_some(icon),
+        icon,
     })
 }
 

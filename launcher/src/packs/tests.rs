@@ -22,6 +22,12 @@ fn zip_file(path: &Path, files: &[(&str, &[u8])]) {
     zip.finish().unwrap();
 }
 
+const TINY_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 231, 224, 252, 15, 0, 1,
+    74, 1, 24, 147, 205, 55, 152, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 const META: &[u8] = "{\"pack\":{\"pack_format\":69,\"description\":[\"\",{\"text\":\"Smooth \u{a7}aglass\"},\"\\nand more\"]}}"
     .as_bytes();
 
@@ -31,7 +37,7 @@ fn home(name: &str) -> PathBuf {
     let rp = home.join("resourcepacks");
     zip_file(
         &rp.join("Glass.zip"),
-        &[("pack.mcmeta", META), ("pack.png", b"png")],
+        &[("pack.mcmeta", META), ("pack.png", TINY_PNG)],
     );
     zip_file(&rp.join("Broken.zip"), &[("readme.txt", b"no meta")]);
     fs::create_dir_all(rp.join("Folder Pack")).unwrap();
@@ -79,7 +85,12 @@ fn lists_what_the_game_reads_and_which_are_on() {
     );
     let glass = &rp[1];
     assert_eq!(glass.description, "Smooth glass and more");
-    assert_eq!(glass.icon.as_deref(), Some(&b"png"[..]));
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(glass.icon.as_ref().unwrap()))
+        .with_guessed_format()
+        .unwrap()
+        .into_dimensions()
+        .unwrap();
+    assert_eq!((w, h), (1, 1), "bounded and pre-sized PNG bytes");
     let sp = list(&home, Kind::Shader);
     let names: Vec<&str> = sp.iter().map(|p| p.title.as_str()).collect();
     assert_eq!(names, ["Classic.zip", "Warm Light"]);
@@ -316,5 +327,21 @@ fn a_directory_where_settings_should_be_is_not_empty_settings() {
     };
     assert!(set_enabled(&home, &pack, true).is_err());
     assert!(home.join(OPTIONS).is_dir(), "left as it was");
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A pack picture that isn't a picture doesn't draw; the pack still lists (upstream horizon
+/// #20354).
+#[test]
+fn a_pack_picture_is_bounded() {
+    let home = scratch("pack-icons");
+    zip_file(
+        &home.join("resourcepacks/Bad.zip"),
+        &[("pack.mcmeta", META), ("pack.png", b"no picture")],
+    );
+    let packs = list(&home, Kind::Resource);
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].file, "Bad.zip");
+    assert_eq!(packs[0].icon, None, "garbage bytes are not a picture");
     fs::remove_dir_all(&home).unwrap();
 }

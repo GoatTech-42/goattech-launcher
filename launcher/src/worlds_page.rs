@@ -213,7 +213,13 @@ impl Launcher {
                 .size(px(48.))
                 .border_2()
                 .border_color(t.outline)
-                .child(gpui::img(icon.clone()).size(px(44.)))
+                .child(
+                    gpui::img(std::sync::Arc::new(gpui::Image::from_bytes(
+                        gpui::ImageFormat::Png,
+                        icon.clone(),
+                    )))
+                    .size(px(44.)),
+                )
                 .into_any_element(),
             None => div()
                 .flex()

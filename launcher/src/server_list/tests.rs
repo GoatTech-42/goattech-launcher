@@ -16,11 +16,17 @@ fn s(v: &str) -> Tag {
     Tag::String(v.into())
 }
 
+/// A real 1x1 PNG, as a server picture the game saved.
+const TINY_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 231, 224, 252, 15, 0, 1,
+    74, 1, 24, 147, 205, 55, 152, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 /// A servers.dat as the game writes it: one shown server with a picture and the fields the
 /// launcher doesn't use, then one joined through Direct Connection.
 fn vanilla_file(home: &Path) -> Vec<u8> {
-    let png = [0x89, b'P', b'N', b'G', 1, 2, 3];
-    let icon = base64::engine::general_purpose::STANDARD.encode(png);
+    let icon = base64::engine::general_purpose::STANDARD.encode(TINY_PNG);
     let root = NamedTag {
         name: "".into(),
         tag: Tag::compound([(
@@ -70,7 +76,7 @@ fn reads_the_shown_servers_with_their_pictures() {
         vec![Server {
             name: "Friends".into(),
             ip: "friends.example:25570".into(),
-            icon: Some(vec![0x89, b'P', b'N', b'G', 1, 2, 3]),
+            icon: Some(fit1x1()),
         }]
     );
     // No file, or one that isn't NBT: an empty list, as in the game.
@@ -614,5 +620,37 @@ fn a_directory_where_the_list_should_be_is_unreadable() {
     assert!(List::load(&home).servers().is_empty());
     assert!(List::load_for_edit(&home).is_err());
     assert!(home.join(FILE).is_dir(), "left as it was");
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// The bytes the bounded 1x1 fixture picture comes out as.
+fn fit1x1() -> Vec<u8> {
+    crate::browser::images::fit_png(TINY_PNG.to_vec(), 128, 4096, 64 << 20).unwrap()
+}
+
+/// A picture that isn't a picture doesn't draw; the server still lists (upstream horizon
+/// #20354).
+#[test]
+fn a_server_picture_is_bounded() {
+    let home = scratch("bad-icon");
+    let root = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([(
+            "servers",
+            Tag::List(vec![Tag::compound([
+                ("name", s("A")),
+                ("ip", s("a.example")),
+                ("icon", s("AAAA")),
+            ])]),
+        )]),
+    };
+    fs::write(
+        home.join(FILE),
+        nbt::write_named(&root, Limits::default()).unwrap(),
+    )
+    .unwrap();
+    let list = List::load(&home).servers();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].icon, None, "garbage bytes are not a picture");
     fs::remove_dir_all(&home).unwrap();
 }

@@ -134,7 +134,8 @@ impl List {
                 ip: text(e, "ip"),
                 icon: Some(text(e, "icon"))
                     .filter(|s| !s.is_empty())
-                    .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()),
+                    .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+                    .and_then(|png| crate::browser::images::fit_png(png, 128, 4096, 64 << 20)),
             })
             .collect()
     }

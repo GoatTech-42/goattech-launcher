@@ -36,6 +36,13 @@ fn name(n: &str) -> Tag {
     Tag::String(n.into())
 }
 
+/// A real 1x1 PNG, as a world icon the game saved.
+const TINY_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 231, 224, 252, 15, 0, 1,
+    74, 1, 24, 147, 205, 55, 152, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 #[test]
 fn lists_what_each_world_is() {
     let home = scratch("list");
@@ -49,7 +56,7 @@ fn lists_what_each_world_is() {
             ("Version", Tag::compound([("Name", name("26.3"))])),
         ],
     );
-    fs::write(survival.join("icon.png"), "png").unwrap();
+    fs::write(survival.join("icon.png"), TINY_PNG).unwrap();
     world(
         &home,
         "Hard",
@@ -72,16 +79,28 @@ fn lists_what_each_world_is() {
             ("LastPlayed", Tag::Long(1_600_000_000_000)),
         ],
     );
+    let bad = world(
+        &home,
+        "Bad",
+        vec![("LastPlayed", Tag::Long(1_500_000_000_000))],
+    );
+    fs::write(bad.join("icon.png"), "not a picture").unwrap();
     fs::create_dir_all(home.join("saves/not a world")).unwrap();
 
     let all = list(&home);
     let names: Vec<&str> = all.iter().map(|w| w.name.as_str()).collect();
-    assert_eq!(names, ["Hard", "My survival", "Old"]);
+    assert_eq!(names, ["Hard", "My survival", "Old", "Bad"]);
     assert_eq!(all[0].mode, "Hardcore");
     assert_eq!(all[1].mode, "Survival");
     assert_eq!(all[1].folder, "Survival");
     assert_eq!(all[1].version.as_deref(), Some("26.3"));
-    assert_eq!(all[1].icon, Some(survival.join("icon.png")));
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(all[1].icon.as_ref().unwrap()))
+        .with_guessed_format()
+        .unwrap()
+        .into_dimensions()
+        .unwrap();
+    assert_eq!((w, h), (1, 1), "bounded and pre-sized PNG bytes");
+    assert_eq!(all[3].icon, None, "a picture that isn't one doesn't draw");
     assert_eq!(
         all[1].last_played,
         UNIX_EPOCH + Duration::from_millis(1_700_000_000_000)
