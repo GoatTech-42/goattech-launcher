@@ -178,3 +178,37 @@ fn impossible_last_played_falls_back_to_the_file_mtime() {
     assert_eq!(last_played(32_503_680_000_001, changed), changed);
     assert_eq!(last_played(i64::MAX, changed), changed);
 }
+
+/// A level.dat bigger than the read cap, even a valid one, is treated as corrupt: the world
+/// still lists, named by its folder, sorted by the file's mtime (upstream horizon #20120).
+#[test]
+fn oversized_level_dat_still_lists_the_world() {
+    let home = scratch("oversized");
+    // Incompressible filler keeps the gzip past the cap: huge but otherwise valid.
+    let mut filler = vec![0u8; 2 * MAX_LEVEL_DAT as usize];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    for b in filler.iter_mut() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *b = (state >> 32) as u8;
+    }
+    let big = world(
+        &home,
+        "big",
+        vec![
+            ("LevelName", name("Real name")),
+            ("filler", Tag::ByteArray(filler)),
+        ],
+    );
+    let dat = big.join("level.dat");
+    assert!(fs::metadata(&dat).unwrap().len() > MAX_LEVEL_DAT);
+    let changed = fs::metadata(&dat).unwrap().modified().unwrap();
+    let worlds = list(&home);
+    assert_eq!(worlds.len(), 1);
+    let w = &worlds[0];
+    assert_eq!(w.name, "big", "named by its folder, the huge file unread");
+    assert_eq!(w.mode, "Survival");
+    assert_eq!(w.last_played, changed, "sorted by the file's mtime");
+    fs::remove_dir_all(&home).unwrap();
+}

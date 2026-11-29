@@ -1,0 +1,113 @@
+//! Reads of files inside an instance's game folder: the instance owns them, so they can be
+//! missing, huge or corrupt (upstream horizon #20120). Every read is capped and all-or-nothing:
+//! past the cap the file is treated as unreadable, never silently truncated into something
+//! that parses differently. The cap is hard: the read itself stops one byte past it.
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+
+/// Why a capped read gave nothing.
+#[derive(Debug)]
+pub(crate) enum CappedRead {
+    /// The file is not there.
+    NotFound,
+    /// Bigger than the cap.
+    TooBig,
+    /// Not UTF-8 (text reads).
+    NotUtf8,
+    /// The OS said no; kept for the caller's message.
+    Io(std::io::Error),
+}
+
+/// The file at `path`, all of it, unless it is bigger than `cap` bytes: then TooBig, as a
+/// corrupt or hostile file is to its reader the same as one that is not there.
+pub(crate) fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, CappedRead> {
+    let mut bytes = Vec::new();
+    let taken = match fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(CappedRead::NotFound),
+        Err(e) => return Err(CappedRead::Io(e)),
+        Ok(file) => file
+            .take(cap + 1)
+            .read_to_end(&mut bytes)
+            .map_err(CappedRead::Io)?,
+    };
+    if taken as u64 > cap {
+        return Err(CappedRead::TooBig);
+    }
+    Ok(bytes)
+}
+
+/// The UTF-8 text file at `path`, capped as `read_capped`.
+pub(crate) fn read_string_capped(path: &Path, cap: u64) -> Result<String, CappedRead> {
+    String::from_utf8(read_capped(path, cap)?).map_err(|_| CappedRead::NotUtf8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "horizon-launcher-untrusted-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn reads_all_or_nothing_up_to_the_cap() {
+        let home = scratch("cap");
+        let file = home.join("f");
+        assert!(
+            matches!(read_capped(&file, 8), Err(CappedRead::NotFound)),
+            "missing"
+        );
+        fs::write(&file, b"abc").unwrap();
+        assert_eq!(
+            read_capped(&file, 8).ok().as_deref(),
+            Some(&b"abc"[..]),
+            "under"
+        );
+        fs::write(&file, b"12345678").unwrap();
+        assert_eq!(
+            read_capped(&file, 8).ok().as_deref(),
+            Some(&b"12345678"[..]),
+            "at the cap"
+        );
+        fs::write(&file, b"123456789").unwrap();
+        assert!(
+            matches!(read_capped(&file, 8), Err(CappedRead::TooBig)),
+            "one past the cap"
+        );
+        fs::create_dir(home.join("d")).unwrap();
+        assert!(
+            matches!(read_capped(&home.join("d"), 8), Err(CappedRead::Io(_))),
+            "a directory is not a missing file"
+        );
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn text_reads_are_capped_and_utf8() {
+        let home = scratch("text");
+        let file = home.join("f");
+        fs::write(&file, "preset:custom\n").unwrap();
+        assert_eq!(
+            read_string_capped(&file, 64).ok().as_deref(),
+            Some("preset:custom\n")
+        );
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert!(
+            matches!(read_string_capped(&file, 64), Err(CappedRead::NotUtf8)),
+            "not UTF-8"
+        );
+        fs::write(&file, vec![b'x'; 65]).unwrap();
+        assert!(
+            matches!(read_string_capped(&file, 64), Err(CappedRead::TooBig)),
+            "past the cap"
+        );
+        fs::remove_dir_all(&home).unwrap();
+    }
+}

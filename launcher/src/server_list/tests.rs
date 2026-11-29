@@ -579,3 +579,40 @@ fn editing_rejects_a_servers_list_with_non_compound_entries() {
     assert_eq!(List::load(&home).servers()[0].ip, "new.example");
     fs::remove_dir_all(home).unwrap();
 }
+
+/// A servers.dat past the read cap can't be read: the screen shows the list empty and an
+/// edit refuses to replace it, as for a file that can't be read (upstream horizon #20120).
+#[test]
+fn oversized_servers_dat_is_neither_shown_nor_replaced() {
+    let home = scratch("oversized");
+    let root = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([(
+            "servers",
+            Tag::List(vec![Tag::compound([
+                ("name", s("Friends")),
+                ("ip", s("friends.example:25570")),
+                ("icon", s("aGk=")),
+                ("filler", Tag::ByteArray(vec![0u8; 4_500_000])),
+            ])]),
+        )]),
+    };
+    let bytes = nbt::write_named(&root, Limits::default()).unwrap();
+    assert!(bytes.len() as u64 > MAX_SERVERS);
+    fs::write(home.join(FILE), &bytes).unwrap();
+    assert!(List::load(&home).servers().is_empty());
+    assert!(List::load_for_edit(&home).is_err());
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A directory where servers.dat should be is a list that can't be read: shown empty, never
+/// replaced by an edit (upstream horizon #20120).
+#[test]
+fn a_directory_where_the_list_should_be_is_unreadable() {
+    let home = scratch("dir-list");
+    fs::create_dir(home.join(FILE)).unwrap();
+    assert!(List::load(&home).servers().is_empty());
+    assert!(List::load_for_edit(&home).is_err());
+    assert!(home.join(FILE).is_dir(), "left as it was");
+    fs::remove_dir_all(&home).unwrap();
+}

@@ -10,6 +10,7 @@
 //!   `pickedShaderPack` in `horizon-graphics.txt`.
 //!
 //! Every other line of both files is written back as it was.
+use crate::untrusted::CappedRead;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,9 @@ const OPTIONS: &str = "options.txt";
 const GRAPHICS: &str = "horizon-graphics.txt";
 const SHADER_MANIFEST: &str = "horizon-shaders.toml";
 const SHADER_PACKAGE: &str = "hshader";
+/// Both settings files are kilobytes of `key:value` lines: past 1 MiB the file is not
+/// settings and is treated as unreadable (upstream horizon #20120).
+const MAX_SETTINGS: u64 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -66,12 +70,16 @@ pub fn list(home: &Path, kind: Kind) -> Vec<Pack> {
 /// The file names turned on, bottom first.
 fn enabled(home: &Path, kind: Kind) -> Vec<String> {
     match kind {
-        Kind::Resource => option_list(&fs::read_to_string(home.join(OPTIONS)).unwrap_or_default())
-            .into_iter()
-            .filter_map(|id| id.strip_prefix("file/").map(str::to_string))
-            .collect(),
+        Kind::Resource => option_list(
+            &crate::untrusted::read_string_capped(&home.join(OPTIONS), MAX_SETTINGS)
+                .unwrap_or_default(),
+        )
+        .into_iter()
+        .filter_map(|id| id.strip_prefix("file/").map(str::to_string))
+        .collect(),
         Kind::Shader => line_value(
-            &fs::read_to_string(home.join(GRAPHICS)).unwrap_or_default(),
+            &crate::untrusted::read_string_capped(&home.join(GRAPHICS), MAX_SETTINGS)
+                .unwrap_or_default(),
             "pickedShaderPack",
         )
         .filter(|v| !v.is_empty())
@@ -187,14 +195,23 @@ fn option_list(options: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A settings file as text. A file that is not there yet is empty; one that is there but cannot
-/// be read (not UTF-8, a permission error) is an error, because the change that follows rewrites
-/// the whole file and would replace what it could not read with one line.
+/// A settings file as text. A file that is not there yet is empty; one that is there but
+/// cannot be read (not UTF-8, past the read cap, a permission error) is an error, because
+/// the change that follows rewrites the whole file and would replace what it could not
+/// read with one line.
 fn read_settings_file(path: &Path) -> Result<String, String> {
-    match fs::read_to_string(path) {
+    match crate::untrusted::read_string_capped(path, MAX_SETTINGS) {
         Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("{}: {e}; nothing was changed", path.display())),
+        Err(CappedRead::NotFound) => Ok(String::new()),
+        Err(CappedRead::TooBig) => Err(format!(
+            "{}: past the settings read cap; nothing was changed",
+            path.display()
+        )),
+        Err(CappedRead::NotUtf8) => Err(format!(
+            "{}: stream did not contain valid UTF-8; nothing was changed",
+            path.display()
+        )),
+        Err(CappedRead::Io(e)) => Err(format!("{}: {e}; nothing was changed", path.display())),
     }
 }
 

@@ -235,3 +235,86 @@ fn toggling_packs_replaces_the_settings_files_whole_and_leaves_no_partial_file()
     assert!(graphics.contains("preset:custom\n") && graphics.contains("fxaa:true\n"));
     fs::remove_dir_all(&home).unwrap();
 }
+
+/// Settings files past the read cap are not settings: nothing is shown enabled and the files
+/// are left as they are (upstream horizon #20120).
+#[test]
+fn oversized_settings_files_are_ignored() {
+    let home = scratch("oversized-settings");
+    fs::write(
+        home.join(OPTIONS),
+        "resourcePacks:[\"vanilla\",\"file/Zed.zip\"]\n",
+    )
+    .unwrap();
+    fs::write(home.join(GRAPHICS), "pickedShaderPack:warm\n").unwrap();
+    assert_eq!(enabled(&home, Kind::Resource), ["Zed.zip".to_string()]);
+    assert_eq!(enabled(&home, Kind::Shader), ["warm".to_string()]);
+    let big_options = format!(
+        "{}{}",
+        "x\n".repeat(MAX_SETTINGS as usize / 2),
+        "resourcePacks:[\"file/Zed.zip\"]\n"
+    );
+    assert!(big_options.len() as u64 > MAX_SETTINGS);
+    fs::write(home.join(OPTIONS), &big_options).unwrap();
+    let big_graphics = format!(
+        "{}{}",
+        "y\n".repeat(MAX_SETTINGS as usize / 2),
+        "pickedShaderPack:warm\n"
+    );
+    fs::write(home.join(GRAPHICS), &big_graphics).unwrap();
+    assert_eq!(enabled(&home, Kind::Resource), Vec::<String>::new());
+    assert_eq!(enabled(&home, Kind::Shader), Vec::<String>::new());
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// An oversized settings file is never rewritten: the change is refused and every byte
+/// stays (upstream horizon #20120).
+#[test]
+fn an_oversized_settings_file_is_never_rewritten() {
+    let home = scratch("oversized-write");
+    let pack = Pack {
+        kind: Kind::Resource,
+        file: "Zed.zip".to_string(),
+        path: home.join("resourcepacks/Zed.zip"),
+        title: "Zed.zip".to_string(),
+        description: String::new(),
+        icon: None,
+        enabled: false,
+    };
+    let big = format!(
+        "{}{}",
+        "x\n".repeat(MAX_SETTINGS as usize / 2),
+        "resourcePacks:[]\n"
+    );
+    assert!(big.len() as u64 > MAX_SETTINGS);
+    fs::write(home.join(OPTIONS), &big).unwrap();
+    let err = set_enabled(&home, &pack, true).unwrap_err();
+    assert!(err.contains("nothing was changed"), "{err}");
+    assert_eq!(
+        fs::read_to_string(home.join(OPTIONS)).unwrap(),
+        big,
+        "left as it was"
+    );
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A directory where a settings file should be is not an empty settings file: the display
+/// shows nothing enabled and a change is refused.
+#[test]
+fn a_directory_where_settings_should_be_is_not_empty_settings() {
+    let home = scratch("dir-settings");
+    fs::create_dir(home.join(OPTIONS)).unwrap();
+    assert_eq!(enabled(&home, Kind::Resource), Vec::<String>::new());
+    let pack = Pack {
+        kind: Kind::Resource,
+        file: "Zed.zip".to_string(),
+        path: home.join("resourcepacks/Zed.zip"),
+        title: "Zed.zip".to_string(),
+        description: String::new(),
+        icon: None,
+        enabled: false,
+    };
+    assert!(set_enabled(&home, &pack, true).is_err());
+    assert!(home.join(OPTIONS).is_dir(), "left as it was");
+    fs::remove_dir_all(&home).unwrap();
+}

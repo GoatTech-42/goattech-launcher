@@ -57,4 +57,5 @@ pub mod tailscale;
 pub mod telemetry;
 pub mod themes;
 pub mod uninstall_aside;
+pub(crate) mod untrusted;
 pub mod worlds;

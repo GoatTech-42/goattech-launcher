@@ -2,6 +2,7 @@
 //! up, copying and deleting them. Backups are made as vanilla's Make Backup makes them
 //! (`LevelStorageAccess.makeWorldBackup`): `backups/<yyyy-MM-dd_HH-mm-ss>_<folder>.zip` in the
 //! game folder, every file under `<folder>/` but the world's `session.lock`.
+use crate::untrusted::read_capped;
 use horizon_world::nbt::{self, Limits, Tag};
 use std::fs;
 use std::io::{Read, Write};
@@ -10,6 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The lock a running game holds on a world; vanilla's backups leave it out.
 const LOCK: &str = "session.lock";
+/// A real level.dat is kilobytes, heavily modded rarely past a megabyte: past 16 MiB
+/// compressed the file is treated as corrupt (upstream horizon #20120).
+const MAX_LEVEL_DAT: u64 = 16 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {
@@ -44,7 +48,7 @@ pub fn list(home: &Path) -> Vec<World> {
 
 /// level.dat: gzip, as vanilla writes it, or plain.
 fn level_dat(path: &Path) -> Option<Tag> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = read_capped(path, MAX_LEVEL_DAT).ok()?;
     let mut raw = Vec::new();
     let raw = match flate2::read::GzDecoder::new(&bytes[..])
         .take(64 << 20)

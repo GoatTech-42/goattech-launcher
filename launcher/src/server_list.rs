@@ -4,12 +4,16 @@
 //! an optional `icon` (a PNG in base64), `acceptTextures`, `acceptedCodeOfConduct` and `hidden`.
 //! The launcher only adds and removes entries: every other field of every entry is written back
 //! as it was read.
+use crate::untrusted::CappedRead;
 use base64::Engine;
 use horizon_world::nbt::{self, Compound, JavaString, Limits, NamedTag, Tag};
 use std::fs;
 use std::path::Path;
 
 const FILE: &str = "servers.dat";
+/// servers.dat holds each server's 64×64 picture as base64: a real list is kilobytes, past
+/// 4 MiB the file is treated as corrupt (upstream horizon #20120).
+const MAX_SERVERS: u64 = 4 << 20;
 /// Horizon's official survival server, named as the game lists it. Its address comes from
 /// `launcher/links.json` on main (`backend::Links`), so a move to a new host needs no release.
 pub const OFFICIAL_NAME: &str = "Horizon Official";
@@ -89,9 +93,12 @@ impl List {
 
     /// The list in `home`, empty when there is none; none when the file is there but can't be read.
     fn read(home: &Path) -> Option<List> {
-        let bytes = match fs::read(home.join(FILE)) {
+        let bytes = match crate::untrusted::read_capped(&home.join(FILE), MAX_SERVERS) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            // No file is an empty list, as the game treats it; a file that is there but
+            // won't read, or is past the cap, is none, so an edit never replaces a list
+            // the launcher couldn't read.
+            Err(CappedRead::NotFound) => Vec::new(),
             Err(_) => return None,
         };
         let entries = match bytes.is_empty() {
