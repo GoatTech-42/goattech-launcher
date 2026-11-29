@@ -201,8 +201,13 @@ fn index(name: &str, linked: &[&Linked]) -> serde_json::Value {
 }
 
 /// Every file under `dir`, relative to `home` with `/`, leaving out the names in `skip` at
-/// `dir`'s top and dot files.
+/// `dir`'s top and dot files. A linked folder is left out, `dir` itself included: it could point
+/// outside the instance or loop back into it (the rule of an instance's own copy); linked files
+/// still go in.
 fn walk(home: &Path, dir: &Path, skip: &[&str], out: &mut Vec<(String, PathBuf)>) {
+    if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

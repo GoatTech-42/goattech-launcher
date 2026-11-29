@@ -417,3 +417,31 @@ fn an_instance_with_an_options_file_past_the_cap_is_not_exported() {
     assert!(e.contains("options.txt"), "{e}");
     assert!(!out.exists() && !out.with_extension("part").exists());
 }
+
+/// A linked folder is left out of the walk, however it is linked: one pointing outside the
+/// instance, one looping back into it and the walked folder itself being a link. Linked files go in.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_left_out_of_the_walk_and_a_linked_file_goes_in() {
+    use std::os::unix::fs::symlink;
+    let root = scratch("walk-links");
+    let home = root.join("home");
+    put(&home.join("mods/a.jar"), b"a");
+    put(&root.join("outside/secret.txt"), b"s");
+    put(&root.join("outside/b.jar"), b"b");
+    symlink(root.join("outside"), home.join("mods/elsewhere")).unwrap();
+    symlink(home.join("mods"), home.join("mods/loop")).unwrap();
+    symlink(root.join("outside/b.jar"), home.join("mods/b.jar")).unwrap();
+    let names = |dir: &Path| {
+        let mut out = Vec::new();
+        walk(&home, dir, &[], &mut out);
+        out.into_iter().map(|(n, _)| n).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&home.join("mods")), ["mods/a.jar", "mods/b.jar"]);
+    symlink(root.join("outside"), home.join("config")).unwrap();
+    assert!(
+        names(&home.join("config")).is_empty(),
+        "a linked folder is not walked"
+    );
+    let _ = fs::remove_dir_all(root);
+}
