@@ -1959,8 +1959,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<(), String> {
                 None => instances::selected(),
             };
             let path = i.home.join("logs/latest.log");
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = backend::log_tail(&path)?;
             let names = game_log::names(&[&i.home, &backend::game_home()]);
             let text = game_log::private(&text, dirs::home_dir().as_deref(), &names);
             let shared = game_log::share(&text)?;

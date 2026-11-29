@@ -48,7 +48,7 @@ impl Launcher {
             }
             true => {
                 let path = home.join("logs/latest.log");
-                std::fs::read_to_string(&path)
+                backend::log_tail(&path)
                     .map_err(|_| tr("there is no log to share yet.").to_string())?
             }
         };

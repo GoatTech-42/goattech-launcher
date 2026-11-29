@@ -4346,7 +4346,7 @@ impl Launcher {
                     .bg(t.plate)
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            if let Ok(text) = std::fs::read_to_string(&report) {
+                            if let Ok(text) = backend::read_crash_report(&report) {
                                 copy_to_clipboard(cx, gpui::ClipboardItem::new_string(text));
                                 if let Some(c) = &mut this.crash {
                                     c.copied = true;
