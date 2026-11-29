@@ -2,11 +2,15 @@
 //! player picks, as a `.mrpack` (Modrinth's modpack format, from its published spec) or a plain
 //! `.zip` of the game folder's layout.
 //!
-//! Only what makes the instance goes in, from a fixed list ([`FILES`], [`FOLDERS`]): never logs,
-//! screenshots, backups, caches, or anything tied to the player's account. A world goes without
+//! Only what makes the instance goes in, from a fixed list ([`FILES`], [`FOLDERS`]): no logs,
+//! screenshots, backups or caches. The account-tied files this module knows about are stripped:
+//! a world goes without
 //! its per-player files (`players/`, `playerdata/`, `stats/`, `advancements/`) and its level.dat
 //! and level.dat_old without the player's UUID; options.txt and servers.dat go without the
-//! servers the player typed in Direct Connection (upstream horizon #18547, #19338).
+//! servers the player typed in Direct Connection (upstream horizon #18547, #19338). What this
+//! typed cleanup does not touch stays: shown servers keep their names, addresses and icons,
+//! other options.txt keys and the config and mods folders copy as they are, and owner UUIDs,
+//! signs and books inside region data stay.
 //!
 //! In a `.mrpack`, a resource pack the browser installed from Modrinth, still the same file, is
 //! listed by its download (`files`, with its SHA-1 and SHA-512) instead of being copied; the

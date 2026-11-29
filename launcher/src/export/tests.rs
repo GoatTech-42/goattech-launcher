@@ -166,7 +166,7 @@ fn served(e: &Entry) -> Option<FileRef> {
 }
 
 #[test]
-fn a_zip_has_the_instance_and_the_picked_world_and_nothing_private() {
+fn a_zip_has_the_instance_and_the_picked_world_without_the_stripped_private_files() {
     let home = home("zip");
     let out = home.join("out/Hardcore.zip");
     let done = export(&home, "Hardcore", Format::Zip, &["Base".into()], &[], &out).unwrap();

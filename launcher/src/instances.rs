@@ -397,6 +397,14 @@ impl Instance {
         }
     }
 
+    /// The Horizon version it pins when that version isn't in `installed` (deleted while the
+    /// window was open, or not installed yet). Such an instance never falls back to another
+    /// version: opening its worlds in one could upgrade them.
+    pub fn missing_pin(&self, installed: &[String]) -> Option<&str> {
+        let pin = self.version.as_deref().filter(|_| self.java.is_none())?;
+        (!installed.iter().any(|t| t == pin)).then_some(pin)
+    }
+
     /// The installed version this instance plays: its pinned one, else `requested` (the
     /// command line's `--version`) or the launcher's (`backend::resolve_version`).
     pub fn resolve_version(&self, requested: Option<&str>) -> Result<String, String> {
