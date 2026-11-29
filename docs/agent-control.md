@@ -38,7 +38,7 @@ An agent adds one server, `horizon-launcher mcp`. It holds:
   code.
 - **Session tools**, which keep something running between calls:
   - `play` (the game, under control: `world`, `creative`, `join`, `server`, `offscreen`, `arg`;
-    `server` and `arg` need `confirm: true`);
+    `join`, `server` and `arg` need `confirm: true`);
   - `server`, `server_command`, `server_log`, `server_stop`;
   - `account_sign_in`, `account_list`.
 - **The game's tools.** It runs the selected version's `horizon-ctl mcp` (shipped beside the
