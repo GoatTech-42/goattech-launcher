@@ -244,7 +244,7 @@ pub fn copy(world: &World) -> Result<World, String> {
         let _ = fs::remove_dir_all(&to);
         return Err(format!("Could not copy {}: {e}", world.name));
     }
-    read(&to).ok_or_else(|| format!("{} has no level.dat", to.display()))
+    read(&to, true).ok_or_else(|| format!("{} has no level.dat", to.display()))
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
