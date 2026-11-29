@@ -383,6 +383,9 @@ fn download_fetch(file: &FileRef, folder: &Path, progress: &dyn Fn(f32)) -> Resu
     download::fetch(file, folder, progress).map(|_| ())
 }
 
+/// Fetches one file of a pack's index to a path, reporting its progress (0 to 1) as it goes.
+type Download<'a> = &'a dyn Fn(&FileRef, &Path, &dyn Fn(f32)) -> Result<(), String>;
+
 /// `fill` with the rule for where an entry may land: Horizon instances take their own files,
 /// Java instances theirs ([`java_target`]).
 /// `limit` bounds the bytes unpacked from the archive in total, and only those: an entry's
@@ -398,7 +401,7 @@ fn fill_with(
     home: &Path,
     progress: &dyn Fn(&str, f32),
     target: &dyn Fn(&Path, &str) -> Option<PathBuf>,
-    fetch: &dyn Fn(&FileRef, &Path, &dyn Fn(f32)) -> Result<(), String>,
+    fetch: Download,
     limit: u64,
 ) -> Result<(), String> {
     // Downloads land before the archive's own files: where an index file and an override

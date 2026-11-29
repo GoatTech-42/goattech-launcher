@@ -58,8 +58,7 @@ fn maker(root: &Path) -> impl Fn(&str) -> Result<Instance, String> + '_ {
 const NONE: &dyn Fn(&str, f32) = &|_, _| {};
 
 /// Fixtures whose index lists no files: a download attempt means the fill went wrong.
-const NO_DOWNLOADS: &dyn Fn(&FileRef, &Path, &dyn Fn(f32)) -> Result<(), String> =
-    &|_, _, _| panic!("this fixture downloads nothing");
+const NO_DOWNLOADS: Download = &|_, _, _| panic!("this fixture downloads nothing");
 
 #[test]
 fn client_overrides_win_in_either_zip_order_without_path_escape() {

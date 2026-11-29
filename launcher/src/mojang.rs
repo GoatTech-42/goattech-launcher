@@ -51,6 +51,7 @@ struct File {
 /// Downloads the pinned version into `dir`, `jobs` files at a time; files already there and
 /// whole are kept. An asset that fails is a line in the log (the game is then partly silent),
 /// anything else an error. `cancel` stops it between files.
+#[allow(clippy::too_many_arguments)]
 pub fn download(
     pins: &Pins,
     dir: &Path,
@@ -449,7 +450,7 @@ fn fetch_each(
                             break;
                         }
                         if sha1_file(&file.path).as_ref() != Some(&file.sha1) {
-                            let got = if file.size.map_or(true, |size| size >= MAX_BODY) {
+                            let got = if file.size.is_none_or(|size| size >= MAX_BODY) {
                                 fetch_to_file(fetch_to, file)
                                     .map_err(|e| format!("{} {e}", file.url))
                             } else {
