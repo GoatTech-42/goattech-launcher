@@ -166,6 +166,15 @@ enum Load<T> {
     Failed(String),
 }
 
+/// What the Prepare error's notice offers to do about it.
+#[derive(Clone, Debug, PartialEq)]
+enum PrepareFix {
+    /// The version was deleted while the window was open: install it again.
+    Reinstall(String),
+    /// The Minecraft folders lack a library of the game: download the version's from Mojang.
+    Mojang(String),
+}
+
 const LOG_LINES: usize = 2000;
 
 /// Settings > Reduce motion, cached: the render path cannot read settings.json every frame.
@@ -297,6 +306,10 @@ struct Launcher {
     preparing: bool,
     prepare_log: VecDeque<String>,
     prepare_error: Option<String>,
+    /// What `prepare_error`'s notice offers, when something can be done about it.
+    prepare_fix: Option<PrepareFix>,
+    /// The version the running or last preparation was for.
+    prepare_tag: Option<String>,
     client: Option<Running>,
     client_error: Option<String>,
     /// When the running client started, to tell its crash report from older ones.
@@ -888,6 +901,8 @@ impl Launcher {
             preparing: false,
             prepare_log: VecDeque::new(),
             prepare_error: None,
+            prepare_fix: None,
+            prepare_tag: None,
             client: None,
             client_error: None,
             client_started: None,
@@ -1815,6 +1830,22 @@ impl Launcher {
                                     said
                                 }
                             });
+                            self.prepare_fix = prepare_fix_after(
+                                self.prepare_error.is_some(),
+                                backend::prepare_offers_mojang(),
+                                self.prepare_tag.as_deref(),
+                            );
+                            // Deleted while it was being prepared: said as Prepare says it. The
+                            // gone check, not MOJANG_OFFERED, classifies that: the flag can hold
+                            // an older incomplete failure's true (backend::preparer resets it only
+                            // after its own installed guard), and this overwrites the fix.
+                            if let Some(tag) = self
+                                .prepare_tag
+                                .clone()
+                                .filter(|_| self.prepare_error.is_some())
+                            {
+                                self.version_still_installed(&tag);
+                            }
                         }
                         Job::Client => {
                             // A late exit report from a run that was already cleaned up
@@ -2023,11 +2054,16 @@ impl Launcher {
         switched
     }
 
-    /// The version Play starts: the selected instance's own, else the launcher's.
+    /// The version Play starts: the selected instance's own, else the launcher's. None while the
+    /// instance's pinned version isn't installed ([`instances::Instance::missing_pin`]): Home says
+    /// so, and its worlds never open in another version.
     fn selected(&self) -> Option<&String> {
-        self.selected_instance()
-            .and_then(|i| self.version_of(i))
-            .or_else(|| self.launcher_version())
+        match self.selected_instance() {
+            Some(i) if i.missing_pin(&self.installed).is_some() => None,
+            i => i
+                .and_then(|i| self.version_of(i))
+                .or_else(|| self.launcher_version()),
+        }
     }
 
     /// The launcher's version: what instances without one of their own play.
@@ -2120,6 +2156,16 @@ impl Launcher {
         let Some(tag) = self.selected().cloned() else {
             return;
         };
+        self.prepare_version(tag, from);
+    }
+
+    /// [`Self::prepare`] for `tag` rather than the selected version. False when it didn't start:
+    /// the version is gone, and `prepare_error` says so.
+    fn prepare_version(&mut self, tag: String, from: backend::MinecraftFrom) -> bool {
+        if !self.version_still_installed(&tag) {
+            return false;
+        }
+        self.prepare_tag = Some(tag.clone());
         horizon_launcher::mojang::CANCEL.store(false, Ordering::Relaxed);
         let minecraft = self
             .settings
@@ -2128,6 +2174,7 @@ impl Launcher {
             .unwrap_or_else(|| horizon_prepare::artifacts::minecraft_dir(None));
         self.prepare_log.clear();
         self.prepare_error = None;
+        self.prepare_fix = None;
         self.prepare_log
             .push_back("checking java and your minecraft install".into());
         let tx = self.tx.clone();
@@ -2164,6 +2211,59 @@ impl Launcher {
         self.preparing = true;
         self.prepare_started = Some(Instant::now());
         self.download_seen = None;
+        true
+    }
+
+    /// Whether `tag` is still installed. The window reads the list once and a player may delete
+    /// `versions` while it is open: then the list is read again, the selection moves as after a
+    /// removal, and Home says so with Reinstall, never the deleted folder's OS error.
+    fn version_still_installed(&mut self, tag: &str) -> bool {
+        let Some((gone, installed)) = backend::gone(&[tag]) else {
+            return true;
+        };
+        self.installed = installed;
+        self.settings.selected =
+            selection_after_removal(&self.installed, Settings::load().selected);
+        self.play_when_prepared = None;
+        self.prepare_error = Some(backend::version_gone(&self.version_name(&gone)));
+        self.prepare_fix = Some(PrepareFix::Reinstall(gone));
+        false
+    }
+
+    /// Reinstall from the notice of a version that is gone: unless it is back (another launcher or
+    /// the command line was only replacing it), then the list is read again and nothing else is
+    /// done.
+    fn reinstall(&mut self, release: &Release) {
+        match backend::installed_again(&release.tag) {
+            Some(installed) => {
+                self.installed = installed;
+                self.settings.selected =
+                    selection_after_removal(&self.installed, Settings::load().selected);
+                // Back already: the gone notice and its fix no longer say anything true.
+                self.prepare_error = None;
+                self.prepare_fix = None;
+            }
+            None => self.install(release),
+        }
+    }
+
+    /// The release that installs `tag` again, when the loaded list still offers it.
+    fn release_to_install(&self, tag: &str) -> Option<Release> {
+        match &self.releases {
+            Load::Ready(releases) => releases.iter().find(|r| r.tag == tag).cloned(),
+            _ => None,
+        }
+    }
+
+    /// The release's name for `tag` when the list has it, else the tag itself.
+    fn version_name(&self, tag: &str) -> String {
+        match &self.releases {
+            Load::Ready(releases) => releases
+                .iter()
+                .find(|r| r.tag == tag)
+                .map_or_else(|| tag.to_string(), |r| r.name.clone()),
+            _ => tag.to_string(),
+        }
     }
 
     fn play(&mut self) {
@@ -2190,7 +2290,7 @@ impl Launcher {
         let Some(tag) = self.selected().cloned() else {
             return;
         };
-        if !self.can_start(&tag) {
+        if !self.version_still_installed(&tag) || !self.can_start(&tag) {
             return;
         }
         self.starting_pack = None;
@@ -2248,6 +2348,12 @@ impl Launcher {
     /// Starts the game: the session first (a network round trip when the token needs
     /// renewing), then `drain` starts the process when it arrives.
     fn start_client(&mut self, tag: String, starting_instance: Option<String>) {
+        if !self.version_still_installed(&tag) {
+            self.starting_pack = None;
+            self.joining = None;
+            self.quick_play = None;
+            return;
+        }
         self.client_error = None;
         self.crash = None;
         self.prepare_log.clear();
@@ -3334,6 +3440,31 @@ fn selection_after_removal(installed: &[String], saved: Option<String>) -> Optio
         .or_else(|| installed.first().cloned())
 }
 
+/// What the error of the preparation of `tag` offers: the download from Mojang when the folders
+/// lacked a library ([`backend::prepare_offers_mojang`]), for that version even if another is
+/// selected by the time it is pressed.
+fn prepare_fix_after(failed: bool, offers_mojang: bool, tag: Option<&str>) -> Option<PrepareFix> {
+    tag.filter(|_| failed && offers_mojang)
+        .map(|tag| PrepareFix::Mojang(tag.to_owned()))
+}
+
+/// What Home's Prepare notice says, and the action it offers. The selected instance's pinned
+/// version that is missing (`pin`) comes first: Play refuses it, so an older error about another
+/// version, with that version's action, would point the player the wrong way. Then the last
+/// preparation's `error` with its `fix`; `gone` words the missing version.
+fn prepare_notice_choice(
+    pin: Option<&str>,
+    error: Option<String>,
+    fix: Option<PrepareFix>,
+    gone: impl Fn(&str) -> String,
+) -> Option<(String, Option<PrepareFix>)> {
+    match (pin, error) {
+        (Some(pin), _) => Some((gone(pin), Some(PrepareFix::Reinstall(pin.to_owned())))),
+        (None, Some(error)) => Some((error, fix)),
+        (None, None) => None,
+    }
+}
+
 fn disabled(b: Stateful<Div>) -> Stateful<Div> {
     b.opacity(theme::DISABLED).cursor_default().tab_stop(false)
 }
@@ -4006,6 +4137,9 @@ impl Launcher {
                     "start the game, or run a server for others to join.",
                     &t,
                 ))
+                // A missing pin lands here (selected() is None): its notice and Reinstall
+                // must render on this path too, not only below the version's own page.
+                .children(self.prepare_notice(cx))
                 .child(
                     div()
                         .flex()
@@ -4307,8 +4441,8 @@ impl Launcher {
             .child(topbar)
             .child(banner)
             .child(next);
-        if let Some(e) = self.prepare_error.clone() {
-            page = page.child(notice(e, &t));
+        if let Some(prepare_notice) = self.prepare_notice(cx) {
+            page = page.child(prepare_notice);
         }
         page = page.child(self.home_tabs(rows, cx));
         if let Some(e) = self.client_error.clone() {
@@ -4318,6 +4452,95 @@ impl Launcher {
             page = page.child(self.crash_notice(crash, cx));
         }
         page
+    }
+
+    /// Home's Prepare notice: the selected instance's pinned version that is missing comes first
+    /// (Play refuses it), then the last preparation's error, with what can be done about it
+    /// ([`prepare_notice_choice`]).
+    fn prepare_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let pin = self
+            .selected_instance()
+            .and_then(|i| i.missing_pin(&self.installed))
+            .filter(|pin| self.installing.as_ref().is_none_or(|(tag, _)| tag != pin));
+        let (said, fix) = prepare_notice_choice(
+            pin.as_deref(),
+            self.prepare_error.clone(),
+            self.prepare_fix.clone(),
+            |pin| backend::version_gone(&self.version_name(pin)),
+        )?;
+        let t = self.theme;
+        let busy = self.preparing || self.installing.is_some();
+        let action = match fix {
+            Some(PrepareFix::Reinstall(tag)) => self.release_to_install(&tag).map(|release| {
+                let b = button("prepare-reinstall", "reinstall", Kind::Secondary, &t).bg(t.plate);
+                if busy {
+                    disabled(b)
+                } else {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.reinstall(&release);
+                        cx.notify();
+                    }))
+                }
+            }),
+            Some(PrepareFix::Mojang(tag)) => {
+                let b = button(
+                    "prepare-download-mojang",
+                    "download from mojang",
+                    Kind::Secondary,
+                    &t,
+                )
+                .bg(t.plate);
+                Some(if busy {
+                    disabled(b)
+                } else {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.prepare_version(tag.clone(), backend::MinecraftFrom::Mojang);
+                        cx.notify();
+                    }))
+                })
+            }
+            None => None,
+        };
+        match action {
+            None => Some(notice(said, &t)),
+            Some(action) => {
+                let body = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_color(t.ink).child(said))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .mt(px(8.))
+                            .child(action),
+                    );
+                Some(
+                    plate(&t)
+                        .flex()
+                        .gap(px(12.))
+                        .p(px(16.))
+                        .text_size(px(theme::step_px(theme::UI)))
+                        .line_height(px(21.))
+                        .border_l(px(6.))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .bottom(px(-2.))
+                                .left(px(-6.))
+                                .w(px(6.))
+                                .bg(t.danger),
+                        )
+                        .child(blocks::icon("info-box", 20., t.danger))
+                        .child(body),
+                )
+            }
+        }
     }
 
     /// "GoatTech crashed": the report and the logs, and where to report it.
@@ -6764,6 +6987,37 @@ fn disarm_all(slots: &mut [&mut dyn Disarm]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mojang_download_offer_keeps_the_version_that_failed() {
+        assert_eq!(
+            super::prepare_fix_after(true, true, Some("v-a")),
+            Some(super::PrepareFix::Mojang("v-a".into()))
+        );
+        assert_eq!(super::prepare_fix_after(true, false, Some("v-a")), None);
+        assert_eq!(super::prepare_fix_after(false, true, Some("v-a")), None);
+    }
+
+    /// Prepare failed for A, then an instance pinned to the missing B was selected: B's notice
+    /// and Reinstall, never A's Mojang retry.
+    #[test]
+    fn a_missing_pin_outranks_an_older_prepare_error() {
+        let gone = |tag: &str| format!("{tag} is gone");
+        let a_failed = || Some("A's files are incomplete".to_string());
+        let a_fix = || Some(super::PrepareFix::Mojang("v-a".into()));
+        assert_eq!(
+            super::prepare_notice_choice(Some("v-b"), a_failed(), a_fix(), gone),
+            Some((
+                "v-b is gone".into(),
+                Some(super::PrepareFix::Reinstall("v-b".into()))
+            ))
+        );
+        assert_eq!(
+            super::prepare_notice_choice(None, a_failed(), a_fix(), gone),
+            Some(("A's files are incomplete".into(), a_fix()))
+        );
+        assert_eq!(super::prepare_notice_choice(None, None, None, gone), None);
+    }
+
     #[test]
     fn opening_overlay_blocks_the_pointer_only_while_the_wordmark_is_opaque() {
         // Held: the wordmark covers everything, so a press must not reach the hidden controls.
