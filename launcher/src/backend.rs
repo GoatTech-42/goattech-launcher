@@ -2447,8 +2447,11 @@ pub fn server_command(tag: &str, folder: &Path) -> Command {
     cmd
 }
 
+/// Whether the server's own eula.txt already holds the agreement. Real eula.txt files are two
+/// lines, so the read is capped like every file a game folder owns (untrusted.rs): past the
+/// settings read cap the file is treated as unreadable, and the agreement is asked again.
 pub fn eula_agreed(folder: &Path) -> bool {
-    fs::read_to_string(folder.join("eula.txt"))
+    crate::untrusted::read_string_capped(&folder.join("eula.txt"), crate::untrusted::MAX_SETTINGS)
         .is_ok_and(|s| s.lines().any(|l| l.trim() == "eula=true"))
 }
 
@@ -6266,6 +6269,37 @@ pub fn {f}("
         fs::write(&log, "x".repeat(MAX_TAIL as usize) + "tail-no-newline").unwrap();
         assert_eq!(tail_of(&log, 10).unwrap(), "\n");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// eula.txt is the server's own file: a short one decides as before; one past the settings
+    /// read cap reads as unreadable and the agreement is asked again, never silently scanned.
+    #[test]
+    fn the_eula_read_is_capped() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-launcher-eula-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!eula_agreed(&dir), "missing");
+        fs::write(
+            dir.join("eula.txt"),
+            "#By changing the setting below\neula=true\n",
+        )
+        .unwrap();
+        assert!(eula_agreed(&dir), "agreed");
+        fs::write(dir.join("eula.txt"), "eula=false\n").unwrap();
+        assert!(!eula_agreed(&dir), "not agreed");
+        fs::write(dir.join("eula.txt"), b"\xff\xfe eula=true").unwrap();
+        assert!(!eula_agreed(&dir), "not UTF-8");
+        let agreed = "eula=true\n";
+        let pad = crate::untrusted::MAX_SETTINGS as usize - agreed.len();
+        let at = format!("#{}\n{agreed}", "x".repeat(pad - 2));
+        assert_eq!(at.len() as u64, crate::untrusted::MAX_SETTINGS);
+        fs::write(dir.join("eula.txt"), at).unwrap();
+        assert!(eula_agreed(&dir), "at the cap");
+        let past = format!("#{}\n{agreed}", "x".repeat(pad - 1));
+        fs::write(dir.join("eula.txt"), past).unwrap();
+        assert!(!eula_agreed(&dir), "one past the cap");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
