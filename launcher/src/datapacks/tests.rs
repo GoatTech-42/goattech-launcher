@@ -214,3 +214,63 @@ fn an_add_that_cannot_save_settings_leaves_no_copy_and_retries_same_name() {
     assert!(added.enabled);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_past_cap_datapacks_json_lists_as_default_and_refuses_the_rewrite() {
+    let root = scratch("past-cap");
+    let world = root.join("world");
+    zip_file(
+        &world.join("datapacks/Pack.zip"),
+        &[
+            ("pack.mcmeta", META),
+            ("data/t/function/a.mcfunction", "say hi"),
+        ],
+    );
+    // No settings file: the pack is on, as the game reads it.
+    assert!(list(&world).iter().all(|p| p.enabled), "no file");
+    // At the cap the settings still decide.
+    let fixed = r#"{"disabled":["file/Pack.zip",""]}"#;
+    let pad = crate::untrusted::MAX_SETTINGS as usize - fixed.len();
+    let at = fixed.replacen("\"\"", &format!("\"{}\"", "x".repeat(pad)), 1);
+    assert_eq!(at.len() as u64, crate::untrusted::MAX_SETTINGS);
+    fs::write(world.join(SETTINGS), &at).unwrap();
+    assert!(list(&world).iter().all(|p| !p.enabled), "at the cap");
+    // One past the cap the list reads as the default (on)...
+    let over = format!("{at} ");
+    fs::write(world.join(SETTINGS), &over).unwrap();
+    assert!(
+        list(&world).iter().all(|p| p.enabled),
+        "past the cap lists as default"
+    );
+    // ...and the rewrite is refused: add errors, leaves no copy, and the file is untouched,
+    // byte for byte. remove goes through the same forget, so it refuses the same way.
+    let drops = root.join("drops");
+    zip_file(
+        &drops.join("New.zip"),
+        &[("pack.mcmeta", META), ("data/t/function/b.mcfunction", "")],
+    );
+    let err = add(&world, &drops.join("New.zip")).unwrap_err();
+    assert!(err.contains("past the settings read cap"), "{err}");
+    assert!(!world.join("datapacks/New.zip").exists(), "no copy left");
+    assert_eq!(
+        fs::read(world.join(SETTINGS)).unwrap(),
+        over.as_bytes(),
+        "settings untouched"
+    );
+    // remove refuses before anything moves: the pack is still in datapacks/ and the file is
+    // still untouched. No trash env var needed - the refusal comes first, so there is no race
+    // with the other tests over it.
+    let pack = find(&world, "Pack.zip").unwrap();
+    let err = remove(&world, &pack).unwrap_err();
+    assert!(err.contains("past the settings read cap"), "{err}");
+    assert!(
+        world.join("datapacks/Pack.zip").is_file(),
+        "pack left in place"
+    );
+    assert_eq!(
+        fs::read(world.join(SETTINGS)).unwrap(),
+        over.as_bytes(),
+        "settings untouched after remove"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}

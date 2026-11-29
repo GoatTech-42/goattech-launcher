@@ -19,11 +19,21 @@ pub struct DataPack {
     pub enabled: bool,
 }
 
-fn settings(world: &Path) -> serde_json::Value {
-    fs::read(world.join(SETTINGS))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| serde_json::json!({}))
+/// The world's `datapacks.json`: the world folder owns it, so the read is capped like every
+/// read of one (untrusted.rs). A missing or unparsable file is no settings; past the cap it is
+/// an error, because add and forget rewrite the file whole and must never replace what they
+/// could not read with an empty one.
+fn settings(world: &Path) -> Result<serde_json::Value, String> {
+    use crate::untrusted::{read_capped, CappedRead, MAX_SETTINGS};
+    match read_capped(&world.join(SETTINGS), MAX_SETTINGS) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::json!({}))),
+        Err(CappedRead::NotFound) => Ok(serde_json::json!({})),
+        Err(CappedRead::TooBig) => Err(format!(
+            "{SETTINGS}: past the settings read cap; it was left as it was"
+        )),
+        Err(CappedRead::NotUtf8) => Err(format!("{SETTINGS}: not UTF-8; it was left as it was")),
+        Err(CappedRead::Io(e)) => Err(format!("{SETTINGS}: {e}; it was left as it was")),
+    }
 }
 
 fn disabled(settings: &serde_json::Value) -> Vec<String> {
@@ -37,7 +47,9 @@ fn disabled(settings: &serde_json::Value) -> Vec<String> {
 
 /// The data packs of the world folder `world`, by name.
 pub fn list(world: &Path) -> Vec<DataPack> {
-    let off = disabled(&settings(world));
+    // Settings that cannot be read (past the cap) list every pack as the default: on, as when
+    // there is no datapacks.json. add and forget refuse the rewrite instead.
+    let off = settings(world).map(|s| disabled(&s)).unwrap_or_default();
     let mut packs: Vec<DataPack> = fs::read_dir(world.join("datapacks"))
         .into_iter()
         .flatten()
@@ -128,7 +140,7 @@ pub fn add(world: &Path, file: &Path) -> Result<DataPack, String> {
 
 /// Drops `file/<name>` from both lists of `datapacks.json`, when it is there.
 fn forget(world: &Path, file: &str) -> Result<(), String> {
-    let mut s = settings(world);
+    let mut s = settings(world)?;
     let id = format!("file/{file}");
     let mut changed = false;
     for key in ["enabled", "disabled"] {
@@ -163,6 +175,9 @@ pub fn find(world: &Path, query: &str) -> Result<DataPack, String> {
 
 /// Moves the data pack to the system's trash and forgets it in `datapacks.json`.
 pub fn remove(world: &Path, pack: &DataPack) -> Result<(), String> {
+    // The settings read comes before the pack moves: past the cap the rewrite is refused, and
+    // refusing it after the trash move would leave a half-done remove.
+    settings(world)?;
     crate::desktop_seams::to_trash(&pack.path)
         .map_err(|e| format!("Could not move {} to the trash: {e}", pack.file))?;
     forget(world, &pack.file)
