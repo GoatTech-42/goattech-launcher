@@ -1,7 +1,8 @@
 //! A download from a mock of Mojang's servers serving small fake files (never Mojang's).
 use super::*;
-use crate::sources::{resolve, sha1_hex, Resolved};
+use crate::sources::{resolve, sha1_hex, stream_to, Resolved};
 use std::collections::HashMap;
+use std::io::Read;
 
 const CLIENT: &[u8] = b"fake client jar";
 const COMMON: &[u8] = b"a library every system uses";
@@ -95,6 +96,15 @@ impl Server {
             .ok_or_else(|| format!("{url} answered 404"))
     }
 
+    fn fetch_to(&self, url: &str, path: &Path) -> Result<u64, String> {
+        self.asked.lock().unwrap().push(url.to_string());
+        let body = self
+            .files
+            .get(url)
+            .ok_or_else(|| format!("{url} answered 404"))?;
+        stream_to(body.as_slice(), path)
+    }
+
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut *self.asked.lock().unwrap())
     }
@@ -121,6 +131,7 @@ fn an_owner_gets_the_official_layout_with_this_systems_libraries() {
         "linux",
         3,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|line| logged.lock().unwrap().push(line),
     )
@@ -173,6 +184,7 @@ fn an_owner_gets_the_official_layout_with_this_systems_libraries() {
         "linux",
         3,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|_| {},
     )
@@ -195,6 +207,7 @@ fn macos_skips_what_its_rules_disallow() {
         "osx",
         2,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|_| {},
     )
@@ -224,6 +237,7 @@ fn a_file_that_is_not_the_pinned_one_stops_the_download() {
         "linux",
         2,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|_| {},
     )
@@ -253,6 +267,7 @@ fn missing_sounds_are_a_line_in_the_log_not_an_error() {
         "linux",
         1,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|line| logged.lock().unwrap().push(line),
     )
@@ -334,6 +349,7 @@ fn java_runtime_lays_out_mojangs_runtime_with_its_executables_and_links() {
         &dir,
         2,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|_| {},
     )
@@ -361,6 +377,7 @@ fn java_runtime_lays_out_mojangs_runtime_with_its_executables_and_links() {
         &dir,
         2,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|_| {},
     )
@@ -371,6 +388,7 @@ fn java_runtime_lays_out_mojangs_runtime_with_its_executables_and_links() {
         &dir,
         2,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|_| {}
     )
@@ -397,6 +415,7 @@ fn a_file_of_another_size_than_mojang_lists_is_refused() {
         "linux",
         2,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|_| {},
     )
@@ -429,7 +448,14 @@ fn a_cancelled_download_goes_on_where_it_stopped() {
         }
         body
     };
-    let error = download(&pins, &dir, "linux", 1, &fetch, &cancel, &|_| {}).unwrap_err();
+    let fetch_to = |url: &str, path: &Path| {
+        let wrote = server.fetch_to(url, path)?;
+        if url.ends_with("client.jar") {
+            cancel.store(true, Relaxed);
+        }
+        Ok(wrote)
+    };
+    let error = download(&pins, &dir, "linux", 1, &fetch, &fetch_to, &cancel, &|_| {}).unwrap_err();
     assert_eq!(error, CANCELLED);
     assert_eq!(
         fs::read(dir.join("versions/26.3/26.3.jar")).unwrap(),
@@ -445,6 +471,7 @@ fn a_cancelled_download_goes_on_where_it_stopped() {
         "linux",
         1,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &cancel,
         &|_| {},
     )
@@ -521,7 +548,17 @@ fn any_listed_version_comes_with_its_natives() {
     let pins = Pins::for_version("1.12.2", &sha1);
     let platform = |os: &str| {
         let dir = scratch(&format!("any-{os}"));
-        download(&pins, &dir, os, 2, &|url| server.fetch(url), &GO, &|_| {}).unwrap();
+        download(
+            &pins,
+            &dir,
+            os,
+            2,
+            &|url| server.fetch(url),
+            &|u, p| server.fetch_to(u, p),
+            &GO,
+            &|_| {},
+        )
+        .unwrap();
         dir
     };
     let mac = platform("osx");
@@ -565,7 +602,16 @@ fn any_listed_version_comes_with_its_natives() {
         asked: Mutex::new(Vec::new()),
     };
     let dir = scratch("any-wrong");
-    let refused = download(&pins, &dir, "osx", 1, &|url| wrong.fetch(url), &GO, &|_| {});
+    let refused = download(
+        &pins,
+        &dir,
+        "osx",
+        1,
+        &|url| wrong.fetch(url),
+        &|u, p| wrong.fetch_to(u, p),
+        &GO,
+        &|_| {},
+    );
     assert!(refused.unwrap_err().contains("old.jar"));
     let _ = fs::remove_dir_all(&dir);
 }
@@ -588,6 +634,7 @@ fn a_download_goes_on_past_an_asset_that_keeps_failing() {
         "linux",
         1,
         &|url| server.fetch(url),
+        &|u, p| server.fetch_to(u, p),
         &GO,
         &|line| logged.lock().unwrap().push(line),
     )
@@ -603,4 +650,187 @@ fn a_download_goes_on_past_an_asset_that_keeps_failing() {
     let last = logged.lock().unwrap().last().cloned().unwrap();
     assert!(last.contains("1 of 2 files failed"), "{last}");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file at the network body cap streams: never through the in-memory fetch, verified on
+/// disk, renamed into place.
+#[test]
+fn a_big_file_streams_to_disk_and_is_checked_there() {
+    let big: Vec<u8> = (0..MAX_BODY).map(|i| (i % 251) as u8).collect();
+    let dir = scratch("big");
+    let file = File {
+        url: "https://example.test/big".into(),
+        sha1: sha1_hex(&big),
+        size: Some(MAX_BODY),
+        path: dir.join("big.bin"),
+    };
+    let memory_calls = AtomicUsize::new(0);
+    let fetch = |_: &str| -> Result<Vec<u8>, String> {
+        memory_calls.fetch_add(1, Relaxed);
+        Ok(Vec::new())
+    };
+    let fetch_to = |_: &str, path: &Path| stream_to(big.as_slice(), path);
+    fetch_all(
+        std::slice::from_ref(&file),
+        1,
+        &fetch,
+        &fetch_to,
+        &GO,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(fs::read(dir.join("big.bin")).unwrap(), big);
+    assert_eq!(memory_calls.load(Relaxed), 0, "streamed, never in memory");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A streamed file whose byte count is not the listed size, or whose sha1 is not the pinned
+/// one, fails closed: an error, and nothing under the final name.
+#[test]
+fn a_streamed_file_with_a_lying_size_or_sha1_fails_closed() {
+    let big: Vec<u8> = (0..MAX_BODY).map(|i| (i % 251) as u8).collect();
+    for (size, sha1, what) in [
+        (Some(MAX_BODY + 1), sha1_hex(&big), "a size lie"),
+        (Some(MAX_BODY), sha1_hex(b"other"), "a sha1 lie"),
+    ] {
+        let dir = scratch("lie");
+        let file = File {
+            url: "https://example.test/big".into(),
+            sha1,
+            size,
+            path: dir.join("big.bin"),
+        };
+        let fetch_to = |_: &str, path: &Path| stream_to(big.as_slice(), path);
+        let fetch = |_: &str| -> Result<Vec<u8>, String> { Ok(Vec::new()) };
+        let error = fetch_all(
+            std::slice::from_ref(&file),
+            1,
+            &fetch,
+            &fetch_to,
+            &GO,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(
+            !dir.join("big.bin").exists(),
+            "{what}: nothing under the final name"
+        );
+        assert!(
+            error.contains("bytes") || error.contains("not the one Horizon pins"),
+            "{what}: {error}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// No listed size: streamed, never in memory.
+#[test]
+fn a_file_with_no_listed_size_streams() {
+    let dir = scratch("nosize");
+    let file = File {
+        url: "https://example.test/tiny".into(),
+        sha1: sha1_hex(b"tiny"),
+        size: None,
+        path: dir.join("tiny.bin"),
+    };
+    let memory_calls = AtomicUsize::new(0);
+    let fetch = |_: &str| -> Result<Vec<u8>, String> {
+        memory_calls.fetch_add(1, Relaxed);
+        Ok(Vec::new())
+    };
+    let fetch_to = |_: &str, path: &Path| stream_to(&b"tiny"[..], path);
+    fetch_all(
+        std::slice::from_ref(&file),
+        1,
+        &fetch,
+        &fetch_to,
+        &GO,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(fs::read(dir.join("tiny.bin")).unwrap(), b"tiny");
+    assert_eq!(
+        memory_calls.load(Relaxed),
+        0,
+        "no listed size: streamed, never in memory"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A reader that yields some bytes and then fails: what streamed stays a partial and never
+/// takes the final name.
+#[test]
+fn a_stream_failing_after_some_bytes_leaves_nothing_under_the_final_name() {
+    /// Yields `left` bytes, then the read fails.
+    struct CutAfter(u64);
+
+    impl Read for CutAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "closed",
+                ));
+            }
+            let n = (self.0 as usize).min(buf.len());
+            buf[..n].fill(1);
+            self.0 -= n as u64;
+            Ok(n)
+        }
+    }
+
+    let dir = scratch("cut-after");
+    let file = File {
+        url: "https://example.test/big".into(),
+        sha1: sha1_hex(b"whatever"),
+        size: Some(MAX_BODY),
+        path: dir.join("big.bin"),
+    };
+    let fetch = |_: &str| -> Result<Vec<u8>, String> { Ok(Vec::new()) };
+    let fetch_to = |_: &str, path: &Path| stream_to(CutAfter(1000), path);
+    let error = fetch_all(
+        std::slice::from_ref(&file),
+        1,
+        &fetch,
+        &fetch_to,
+        &GO,
+        &|_| {},
+    )
+    .unwrap_err();
+    assert!(error.contains("interrupted"), "{error}");
+    assert!(
+        !dir.join("big.bin").exists(),
+        "the partial never took the final name"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A stream cut mid-way: an error, and the partial never takes the final name.
+#[test]
+fn a_stream_cut_mid_way_leaves_nothing_under_the_final_name() {
+    let dir = scratch("cut");
+    let file = File {
+        url: "https://example.test/big".into(),
+        sha1: sha1_hex(b"whatever"),
+        size: Some(MAX_BODY),
+        path: dir.join("big.bin"),
+    };
+    let fetch = |_: &str| -> Result<Vec<u8>, String> { Ok(Vec::new()) };
+    let fetch_to =
+        |_: &str, _: &Path| -> Result<u64, String> { Err("Download interrupted: closed".into()) };
+    let error = fetch_all(
+        std::slice::from_ref(&file),
+        1,
+        &fetch,
+        &fetch_to,
+        &GO,
+        &|_| {},
+    )
+    .unwrap_err();
+    assert!(error.contains("interrupted"), "{error}");
+    assert!(
+        !dir.join("big.bin").exists(),
+        "the partial never took the final name"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

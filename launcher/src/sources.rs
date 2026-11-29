@@ -8,7 +8,7 @@ use horizon_prepare::artifacts::missing_library;
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// What a version's research-lock.json pins about the game files.
@@ -333,6 +333,11 @@ pub fn not_found(version: &str, checked: &[(PathBuf, String)], chosen: &Path) ->
 /// Fetches a URL's body (from several threads for a download).
 pub type Fetch<'a> = &'a (dyn Fn(&str) -> Result<Vec<u8>, String> + Sync);
 
+/// Streams a URL's body to `path`'s `.partial` sibling (from several threads for a download):
+/// the byte count written. Verification and the rename are the caller's (`accept_streamed`);
+/// a body cut short is an error and never takes the final name.
+pub type FetchTo<'a> = &'a (dyn Fn(&str, &Path) -> Result<u64, String> + Sync);
+
 /// Where the pinned version is.
 #[derive(Debug, PartialEq)]
 pub enum Resolved {
@@ -483,6 +488,59 @@ pub(crate) fn write_file(path: &Path, data: &[u8]) -> Result<(), String> {
     fs::write(&partial, data)
         .and_then(|_| fs::rename(&partial, path))
         .map_err(error)
+}
+
+/// The `.partial` sibling a streamed download writes before it is verified and renamed.
+pub(crate) fn partial_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        "{}.partial",
+        path.file_name().unwrap().to_string_lossy()
+    ))
+}
+
+/// Streams `reader` to `path`'s `.partial` sibling through a 64 KiB buffer: the byte count
+/// written. A cut stream is an error; the partial never takes the final name.
+pub(crate) fn stream_to(mut reader: impl Read, path: &Path) -> Result<u64, String> {
+    let error = |e: std::io::Error| format!("{}: {e}", path.display());
+    fs::create_dir_all(path.parent().unwrap()).map_err(error)?;
+    let mut file = fs::File::create(partial_path(path)).map_err(error)?;
+    let (mut written, mut buf) = (0u64, vec![0u8; 1 << 16]);
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Download interrupted: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(error)?;
+        written += n as u64;
+    }
+    Ok(written)
+}
+
+/// A streamed download's verdict: the `.partial` for `path` becomes `path` only when the byte
+/// count is the size Mojang lists (when it lists one) and its sha1 is the pinned one. Fails
+/// closed: a mismatch or an unreadable partial is an error and nothing takes the final name.
+pub(crate) fn accept_streamed(
+    path: &Path,
+    wrote: u64,
+    size: Option<u64>,
+    sha1: &str,
+) -> Result<(), String> {
+    if let Some(size) = size.filter(|&size| size != wrote) {
+        return Err(format!("is {wrote} bytes, not the {size} Mojang lists"));
+    }
+    let partial = partial_path(path);
+    match sha1_file(&partial) {
+        Some(actual) if actual == sha1 => {
+            fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        Some(actual) => Err(format!("is not the one Horizon pins (sha1 {actual})")),
+        None => Err(format!(
+            "{}: the download could not be read back",
+            partial.display()
+        )),
+    }
 }
 
 /// Links a launcher's files into the official layout in `linked`: the client jar as

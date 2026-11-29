@@ -247,17 +247,12 @@ pub fn install(need: &Need, log: &dyn Fn(String)) -> Result<Runtime, String> {
             need.major
         ));
     }
-    let fetch = |url: &str| -> Result<Vec<u8>, String> {
-        let mut body = Vec::new();
-        std::io::Read::read_to_end(&mut backend::get(url)?.into_reader(), &mut body)
-            .map_err(|e| e.to_string())?;
-        Ok(body)
-    };
     let home = mojang::java_runtime(
         &need.component,
         &runtimes_dir(),
         8,
-        &fetch,
+        &backend::get_body,
+        &backend::fetch_to,
         &mojang::CANCEL,
         log,
     )?;

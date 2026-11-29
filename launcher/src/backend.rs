@@ -163,6 +163,25 @@ pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
+/// A URL's body, all of it, unless it is bigger than the network body cap: then refused,
+/// never truncated (`untrusted::MAX_BODY`). Bigger downloads stream to disk (`fetch_to`).
+pub(crate) fn get_body(url: &str) -> Result<Vec<u8>, String> {
+    match crate::untrusted::read_body_capped(get(url)?.into_reader(), crate::untrusted::MAX_BODY) {
+        Ok(body) => Ok(body),
+        Err(crate::untrusted::CappedRead::TooBig) => Err(format!(
+            "{url}: bigger than the {} MiB network body cap",
+            crate::untrusted::MAX_BODY >> 20
+        )),
+        Err(crate::untrusted::CappedRead::Io(e)) => Err(format!("{url}: {e}")),
+        Err(e) => Err(format!("{url}: {e:?}")),
+    }
+}
+
+/// Streams a URL's body to `path`'s `.partial`, `get_body`'s big sibling: never in memory.
+pub(crate) fn fetch_to(url: &str, path: &Path) -> Result<u64, String> {
+    sources::stream_to(get(url)?.into_reader(), path)
+}
+
 pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
     let mut request = agent(url).get(url);
     // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
@@ -1415,15 +1434,9 @@ fn refill_own_store(tag: &str) {
     else {
         return;
     };
-    let fetch = |url: &str| -> Result<Vec<u8>, String> {
-        let mut body = Vec::new();
-        get(url)?
-            .into_reader()
-            .read_to_end(&mut body)
-            .map_err(|e| e.to_string())?;
-        Ok(body)
-    };
-    if let Err(e) = download_for_owner(&pins, &own, &fetch, &|line| eprintln!("{line}")) {
+    if let Err(e) = download_for_owner(&pins, &own, &get_body, &fetch_to, &|line| {
+        eprintln!("{line}")
+    }) {
         eprintln!("{tag}: the missing assets were not downloaded: {e}");
     }
 }
@@ -1559,6 +1572,7 @@ fn download_for_owner(
     pins: &sources::Pins,
     dir: &Path,
     fetch: sources::Fetch,
+    fetch_to: sources::FetchTo,
     log: &dyn Fn(String),
 ) -> Result<(), String> {
     let mut accounts = account::Accounts::load();
@@ -1573,7 +1587,15 @@ fn download_for_owner(
     if let Err(e) = accounts.save() {
         log(format!("Horizon: the accounts are not saved: {e}"));
     }
-    download_for(pins, dir, pass, !accounts.accounts.is_empty(), fetch, log)
+    download_for(
+        pins,
+        dir,
+        pass,
+        !accounts.accounts.is_empty(),
+        fetch,
+        fetch_to,
+        log,
+    )
 }
 
 /// Downloads Minecraft `id` (any version on Mojang's list, its version file's sha1 from it) into
@@ -1585,16 +1607,8 @@ pub fn download_version_for_owner(
     log: &dyn Fn(String),
 ) -> Result<PathBuf, String> {
     let dir = data_dir().join("minecraft");
-    let fetch = |url: &str| -> Result<Vec<u8>, String> {
-        let mut body = Vec::new();
-        get(url)?
-            .into_reader()
-            .read_to_end(&mut body)
-            .map_err(|e| e.to_string())?;
-        Ok(body)
-    };
     let pins = sources::Pins::for_version(id, manifest_sha1);
-    download_for_owner(&pins, &dir, &fetch, log)
+    download_for_owner(&pins, &dir, &get_body, &fetch_to, log)
         .map_err(|e| e.trim_start_matches("\n  • ").to_string())?;
     Ok(dir)
 }
@@ -1692,6 +1706,7 @@ fn download_for(
     pass: Result<account::Launch, account::NoOwner>,
     signed_in: bool,
     fetch: sources::Fetch,
+    fetch_to: sources::FetchTo,
     log: &dyn Fn(String),
 ) -> Result<(), String> {
     let v = &pins.version;
@@ -1709,7 +1724,7 @@ fn download_for(
                 sources::Os::MacOs => "osx",
                 sources::Os::Windows => "windows",
             };
-            mojang::download(pins, dir, os, 8, fetch, &mojang::CANCEL, log).map_err(|e| {
+            mojang::download(pins, dir, os, 8, fetch, fetch_to, &mojang::CANCEL, log).map_err(|e| {
                 format!("\n  • Horizon tried to download {v} from Mojang for {name}, but: {e}")
             })
         }
@@ -1773,17 +1788,17 @@ fn java(
             "{missing}\n  • Minecraft's own Java from Mojang needs glibc ({GLIBC_LOADER} is missing; on NixOS, enable programs.nix-ld), so install compatible Java instead."
         ));
     }
-    let fetch = |url: &str| -> Result<Vec<u8>, String> {
-        let mut body = Vec::new();
-        get(url)?
-            .into_reader()
-            .read_to_end(&mut body)
-            .map_err(|e| e.to_string())?;
-        Ok(body)
-    };
     let runtime = data_dir().join("minecraft").join("runtime");
-    let home = mojang::java_runtime(&component, &runtime, 8, &fetch, &mojang::CANCEL, log)
-        .map_err(|e| {
+    let home = mojang::java_runtime(
+        &component,
+        &runtime,
+        8,
+        &get_body,
+        &fetch_to,
+        &mojang::CANCEL,
+        log,
+    )
+    .map_err(|e| {
         format!("{missing}\n  • Horizon also tried to download Minecraft's own Java from Mojang, but: {e}")
     })?;
     find(major, &[home]).map(|jdk| jdk.home())
@@ -1943,18 +1958,10 @@ pub fn preparer(
                 .map(|f| sources::known_folders(sources::Os::current(), &f))
                 .unwrap_or_default(),
         );
-        let fetch = |url: &str| -> Result<Vec<u8>, String> {
-            let mut body = Vec::new();
-            get(url)?
-                .into_reader()
-                .read_to_end(&mut body)
-                .map_err(|e| e.to_string())?;
-            Ok(body)
-        };
         let linked = data_dir().join("linked-minecraft");
         if from == MinecraftFrom::Mojang {
             // Straight from Mojang (what is already there and whole is kept), for an owner only.
-            download_for_owner(&pins, &own, &fetch, log)
+            download_for_owner(&pins, &own, &get_body, &fetch_to, log)
                 .map_err(|e| e.trim_start_matches("\n  • ").to_string())?;
             own
         } else {
@@ -1968,7 +1975,7 @@ pub fn preparer(
                 &known,
                 &linked,
                 whole.map(PathBuf::as_path),
-                &fetch,
+                &get_body,
                 log,
             );
             if reused {
@@ -1977,9 +1984,13 @@ pub fn preparer(
                 match resolved? {
                     sources::Resolved::Folder(dir) => dir,
                     sources::Resolved::NotFound(checked, incomplete) => {
-                        download_for_owner(&pins, &own, &fetch, log).map_err(|e| {
-                            incomplete_or_not_found(&version, &checked, minecraft, incomplete, &e)
-                        })?;
+                        download_for_owner(&pins, &own, &get_body, &fetch_to, log).map_err(
+                            |e| {
+                                incomplete_or_not_found(
+                                    &version, &checked, minecraft, incomplete, &e,
+                                )
+                            },
+                        )?;
                         own
                     }
                 }
@@ -2026,20 +2037,20 @@ pub fn preparer(
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&manifest).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        let url = json["downloads"]["server"]["url"]
+        let server = &json["downloads"]["server"];
+        let url = server["url"]
             .as_str()
             .ok_or_else(|| format!("{} has no server download", manifest.display()))?;
+        let sha1 = server["sha1"]
+            .as_str()
+            .ok_or_else(|| format!("{} lists no server sha1", manifest.display()))?;
         log(format!("Downloading the {version} server jar from Mojang"));
-        fs::create_dir_all(jar.parent().unwrap()).map_err(|e| e.to_string())?;
-        let mut body = Vec::new();
-        get(url)?
-            .into_reader()
-            .read_to_end(&mut body)
-            .map_err(|e| e.to_string())?;
-        let partial = jar.with_extension("partial");
-        fs::write(&partial, body)
-            .and_then(|_| fs::rename(&partial, &jar))
-            .map_err(|e| e.to_string())?;
+        // Streamed like every other big download: never in memory, verified on disk
+        // against the size and sha1 the pinned version file lists, failing closed with
+        // nothing under the final name.
+        let wrote = fetch_to(url, &jar)?;
+        sources::accept_streamed(&jar, wrote, server["size"].as_u64(), sha1)
+            .map_err(|e| format!("{url} {e}"))?;
     }
     if let Some(binary) = binary {
         if horizon_prepare::sources_sha256(&dir.join(PREPARER_CRATE)).as_deref()
@@ -4641,6 +4652,8 @@ mod tests {
             asked.lock().unwrap().push(url.to_string());
             Err("no network in tests".into())
         };
+        let fetch_to =
+            |_: &str, _: &Path| -> Result<u64, String> { Err("no network in tests".into()) };
         let log = |_: String| {};
         let no_owner = || Ok(account::Launch::default());
         for (pass, signed_in) in [
@@ -4649,7 +4662,7 @@ mod tests {
             (no_owner(), false),
             (no_owner(), true),
         ] {
-            assert!(download_for(&pins, &dir, pass, signed_in, &fetch, &log).is_err());
+            assert!(download_for(&pins, &dir, pass, signed_in, &fetch, &fetch_to, &log).is_err());
         }
         assert!(asked.lock().unwrap().is_empty());
         assert!(!dir.exists());
@@ -4668,7 +4681,7 @@ mod tests {
             owner: Some((owner, secrets)),
             ..Default::default()
         });
-        assert!(download_for(&pins, &dir, pass, true, &fetch, &log).is_err());
+        assert!(download_for(&pins, &dir, pass, true, &fetch, &fetch_to, &log).is_err());
         assert!(!asked.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
 
@@ -4681,7 +4694,7 @@ mod tests {
         .unwrap();
         asked.lock().unwrap().clear();
         for (pass, signed_in) in [(Err(account::NoOwner::default()), true), (no_owner(), true)] {
-            assert!(download_for(&pins, &dir, pass, signed_in, &fetch, &log).is_err());
+            assert!(download_for(&pins, &dir, pass, signed_in, &fetch, &fetch_to, &log).is_err());
         }
         assert!(asked.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);

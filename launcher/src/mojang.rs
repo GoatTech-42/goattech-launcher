@@ -4,11 +4,18 @@
 //! in the official launcher's layout in the launcher's data folder. sources.rs then finds them
 //! there like any launcher's. Nothing of Mojang's is part of Horizon.
 //!
-//! Each file is checked against the size and sha1 Mojang lists, and written whole. A download
-//! stopped half way (cancelled, no network) keeps the files it finished: the next one fetches
-//! only the rest.
+//! Each file is checked against the size and sha1 Mojang lists, and written whole. One at or
+//! over the network body cap (`untrusted::MAX_BODY`), or with no listed size, streams to a
+//! `.partial` and is verified on disk, never held in memory: a hostile or broken answer cannot
+//! grow memory without bound, and a size or sha1 that disagrees fails closed with nothing under
+//! the final name. A download stopped half way (cancelled, no network) keeps the files it
+//! finished: the next one fetches only the rest.
 
-use crate::sources::{fetch_checked, fetch_manifest, sha1_file, sha1_hex, write_file, Fetch, Pins};
+use crate::sources::{
+    accept_streamed, fetch_checked, fetch_manifest, sha1_file, sha1_hex, write_file, Fetch,
+    FetchTo, Pins,
+};
+use crate::untrusted::MAX_BODY;
 use serde_json::Value;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -51,6 +58,7 @@ pub fn download(
     os: &str,
     jobs: usize,
     fetch: Fetch,
+    fetch_to: FetchTo,
     cancel: &AtomicBool,
     log: &dyn Fn(String),
 ) -> Result<(), String> {
@@ -111,7 +119,7 @@ pub fn download(
     log(format!(
         "Downloading Minecraft {v} from Mojang: the game and {libraries} libraries"
     ));
-    fetch_all(&game, jobs, fetch, cancel, log)?;
+    fetch_all(&game, jobs, fetch, fetch_to, cancel, log)?;
     let index = &manifest["assetIndex"];
     let index = File {
         url: text(index, "url")?,
@@ -121,24 +129,41 @@ pub fn download(
             .join("assets/indexes")
             .join(relative(&format!("{}.json", text(index, "id")?))?),
     };
-    let assets = fetch_all(std::slice::from_ref(&index), 1, fetch, cancel, log)
-        .and_then(|_| objects(&read_json(&index.path)?, dir))
-        .and_then(|objects| {
-            log(format!("Downloading the sounds ({} files)", objects.len()));
-            // A connection that fails now and then is tried again, and a file that still fails
-            // does not stop the others: the next download fetches what is left.
-            let retrying = |url: &str| {
-                let mut got = fetch(url);
-                for _ in 0..2 {
-                    if got.is_ok() {
-                        break;
-                    }
-                    got = fetch(url);
+    let assets = fetch_all(
+        std::slice::from_ref(&index),
+        1,
+        fetch,
+        fetch_to,
+        cancel,
+        log,
+    )
+    .and_then(|_| objects(&read_json(&index.path)?, dir))
+    .and_then(|objects| {
+        log(format!("Downloading the sounds ({} files)", objects.len()));
+        // A connection that fails now and then is tried again, and a file that still fails
+        // does not stop the others: the next download fetches what is left.
+        let retrying = |url: &str| {
+            let mut got = fetch(url);
+            for _ in 0..2 {
+                if got.is_ok() {
+                    break;
                 }
-                got
-            };
-            fetch_each(&objects, jobs, &retrying, cancel, log, false)
-        });
+                got = fetch(url);
+            }
+            got
+        };
+        let retrying_to = |url: &str, path: &Path| {
+            let mut got = fetch_to(url, path);
+            for _ in 0..2 {
+                if got.is_ok() {
+                    break;
+                }
+                got = fetch_to(url, path);
+            }
+            got
+        };
+        fetch_each(&objects, jobs, &retrying, &retrying_to, cancel, log, false)
+    });
     match assets {
         Err(e) if e == CANCELLED => return Err(e),
         Err(e) => log(format!("The sounds could not all be downloaded: {e}")),
@@ -171,6 +196,7 @@ pub fn java_runtime(
     runtime: &Path,
     jobs: usize,
     fetch: Fetch,
+    fetch_to: FetchTo,
     cancel: &AtomicBool,
     log: &dyn Fn(String),
 ) -> Result<PathBuf, String> {
@@ -219,7 +245,7 @@ pub fn java_runtime(
         "Downloading Minecraft's Java {name} from Mojang ({} files)",
         downloads.len()
     ));
-    fetch_all(&downloads, jobs, fetch, cancel, log)?;
+    fetch_all(&downloads, jobs, fetch, fetch_to, cancel, log)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -361,16 +387,26 @@ fn fetch_file(fetch: Fetch, file: &File) -> Result<Vec<u8>, String> {
     }
 }
 
+/// One big file from Mojang, streamed to its `.partial` and verified on disk, never in
+/// memory: the byte count must be the size Mojang lists (when it lists one) and the sha1 the
+/// pinned one, failing closed with nothing under the final name.
+fn fetch_to_file(fetch_to: FetchTo, file: &File) -> Result<(), String> {
+    let wrote = fetch_to(&file.url, &file.path)?;
+    accept_streamed(&file.path, wrote, file.size, &file.sha1)
+}
+
 /// Downloads the files not already there, `jobs` at a time, with a line every second; stops at
-/// the first error, or between files once `cancel` is set.
+/// the first error, or between files once `cancel` is set. A file at or over the network body
+/// cap, or with no listed size, streams (`fetch_to`); smaller ones read whole (`fetch`).
 fn fetch_all(
     files: &[File],
     jobs: usize,
     fetch: Fetch,
+    fetch_to: FetchTo,
     cancel: &AtomicBool,
     log: &dyn Fn(String),
 ) -> Result<(), String> {
-    fetch_each(files, jobs, fetch, cancel, log, true)
+    fetch_each(files, jobs, fetch, fetch_to, cancel, log, true)
 }
 
 /// `fetch_all`, which with `stop_on_error` false goes on past a file that fails and reports how
@@ -379,6 +415,7 @@ fn fetch_each(
     files: &[File],
     jobs: usize,
     fetch: Fetch,
+    fetch_to: FetchTo,
     cancel: &AtomicBool,
     log: &dyn Fn(String),
     stop_on_error: bool,
@@ -402,9 +439,14 @@ fn fetch_each(
                             break;
                         }
                         if sha1_file(&file.path).as_ref() != Some(&file.sha1) {
-                            let got = fetch_file(fetch, file)
-                                .map_err(|e| format!("{} {e}", file.url))
-                                .and_then(|body| write_file(&file.path, &body));
+                            let got = if file.size.map_or(true, |size| size >= MAX_BODY) {
+                                fetch_to_file(fetch_to, file)
+                                    .map_err(|e| format!("{} {e}", file.url))
+                            } else {
+                                fetch_file(fetch, file)
+                                    .map_err(|e| format!("{} {e}", file.url))
+                                    .and_then(|body| write_file(&file.path, &body))
+                            };
                             if let Err(e) = got {
                                 errors.fetch_add(1, Relaxed);
                                 failed.lock().unwrap().get_or_insert(e);

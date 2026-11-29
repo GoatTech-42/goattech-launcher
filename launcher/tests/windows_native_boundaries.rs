@@ -203,11 +203,24 @@ fn fixture_runtime(root: &Path, actual: &Path) -> java::Runtime {
             .ok_or_else(|| "unexpected fixture fetch".to_string())
             .and_then(|p| fs::read(p).map_err(|_| "fixture read failed".to_string()))
     };
+    // The streamed sibling of the fixture fetch: big runtime files (a real Java25's
+    // lib/modules is past the 8 MiB network body cap) arrive this way. Only network
+    // retrieval is replaced; the shipped verify-and-rename still runs.
+    let fetch_to = |url: &str, path: &Path| -> Result<u64, String> {
+        let body = fetch(url)?;
+        let partial = path.with_file_name(format!(
+            "{}.partial",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        fs::write(&partial, &body).map_err(|_| "fixture write failed".to_string())?;
+        Ok(body.len() as u64)
+    };
     let home = mojang::java_runtime(
         "java-runtime-epsilon",
         root,
         2,
         &fetch,
+        &fetch_to,
         &AtomicBool::new(false),
         &|_| {},
     )

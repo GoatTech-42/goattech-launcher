@@ -42,6 +42,26 @@ pub(crate) fn read_string_capped(path: &Path, cap: u64) -> Result<String, Capped
     String::from_utf8(read_capped(path, cap)?).map_err(|_| CappedRead::NotUtf8)
 }
 
+/// A network body held in memory (version files, Mojang's Java index and manifests, asset
+/// indexes): hundreds of kilobytes in practice. Bodies at or over this are streamed to disk
+/// instead (`sources::stream_to`), so a hostile or broken answer never grows memory without
+/// bound; a metadata body past the cap is refused, never truncated into something that parses
+/// differently.
+pub(crate) const MAX_BODY: u64 = 8 << 20;
+
+/// A network body's reader, capped as `read_capped`: TooBig one byte past the cap.
+pub(crate) fn read_body_capped(reader: impl Read, cap: u64) -> Result<Vec<u8>, CappedRead> {
+    let mut bytes = Vec::new();
+    let taken = reader
+        .take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(CappedRead::Io)?;
+    if taken as u64 > cap {
+        return Err(CappedRead::TooBig);
+    }
+    Ok(bytes)
+}
+
 /// Settings files (options.txt, horizon-graphics.txt): kilobytes of `key:value` lines in
 /// practice; past 1 MiB the file is not settings and is treated as unreadable (upstream
 /// horizon #20120).
@@ -112,6 +132,18 @@ mod tests {
             "a directory is not a missing file"
         );
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A network body at the cap reads; one byte past it is refused, never truncated.
+    #[test]
+    fn a_body_at_the_cap_reads_and_one_past_it_is_refused() {
+        let at = vec![7u8; 64];
+        assert_eq!(read_body_capped(at.as_slice(), 64).unwrap(), at);
+        let past = vec![7u8; 65];
+        assert!(matches!(
+            read_body_capped(past.as_slice(), 64),
+            Err(CappedRead::TooBig)
+        ));
     }
 
     #[test]
