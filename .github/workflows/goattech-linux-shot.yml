@@ -1,0 +1,171 @@
+name: GoatTech Linux runtime shots
+
+# Manual, synthetic-profile runtime frames of the launcher on GitHub-hosted Linux. Free on this
+# public repository (no self-hosted runner, no paid service, no cache storage, no release).
+# Builds the exact commit given as `sha` (40 hex digits, checked), runs the launcher under a
+# headless wlroots compositor (cage) with software Vulkan (lavapipe), and saves PNG frames with
+# grim. Pages open through HORIZON_LAUNCHER_PAGE, so nothing is clicked.
+#
+# What it shows: how each page looks in the real renderer at 1280x720, the opening wordmark in a
+# dense burst, and a few stills of the Play page over a couple of seconds. What it does not
+# show: smoothness, GPU rendering, drag or wave input, real accounts, real profiles or the game.
+# No account, no game or server launch, no telemetry (HORIZON_TELEMETRY_URL=off), no self-update.
+# Frames go to a workflow artifact kept 3 days. The repository is public, so a signed-in GitHub
+# user can download it: every frame comes from a fresh synthetic home only.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Full 40-character commit sha of launcher main to build and capture'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goattech-linux-shot-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+
+jobs:
+  capture:
+    name: headless wayland frames
+    if: github.repository == 'GoatTech-42/goattech-launcher'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check the sha input
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || { echo "sha must be 40 lowercase hex digits"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.sha }}
+      - name: Check out exactly that commit
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "checked out $(git rev-parse HEAD), wanted $SHA"; exit 1; }
+      - name: GPUI and compositor libraries (the launcher CI apt list plus capture tools)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev cage grim wlr-randr mesa-vulkan-drivers vulkan-tools
+      - name: Build launcher
+        working-directory: launcher
+        run: cargo build --release --locked
+      - name: Run and capture
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg
+          XDG_PICTURES_DIR: ${{ runner.temp }}/captures
+          WLR_BACKENDS: headless
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          HORIZON_LAUNCHER_HOME: ${{ runner.temp }}/launcher-home
+          HORIZON_HOME: ${{ runner.temp }}/game-home
+          HOME: ${{ runner.temp }}/shot-home
+        run: |
+          set -euo pipefail
+          mkdir -p "$XDG_RUNTIME_DIR" "$XDG_PICTURES_DIR" "$HOME" && chmod 700 "$XDG_RUNTIME_DIR"
+          BIN="$GITHUB_WORKSPACE/launcher/target/release/horizon-launcher"
+          start_cage() {
+            setsid cage -- "$BIN" >"$RUNNER_TEMP/cage-$1.log" 2>&1 &
+            cage_pid=$!
+          }
+          find_sock() {
+            sock=""
+            for i in $(seq 1 30); do
+              for cand in "$XDG_RUNTIME_DIR"/wayland-*; do
+                [ -S "$cand" ] && { sock=$(basename "$cand"); break; }
+              done
+              [ -n "$sock" ] && break
+              sleep 1
+            done
+            [ -n "$sock" ] || { echo "FAIL: compositor socket never appeared ($1)"; exit 1; }
+          }
+          stop_cage() {
+            kill -TERM -- -"$cage_pid" 2>/dev/null || kill "$cage_pid" 2>/dev/null || true
+            for i in 1 2 3 4 5; do kill -0 "$cage_pid" 2>/dev/null || break; sleep 1; done
+            kill -KILL -- -"$cage_pid" 2>/dev/null || true
+          }
+          live() { kill -0 "$cage_pid" 2>/dev/null || { echo "FAIL: launcher died ($1)"; exit 1; }; }
+          cap() {
+            WAYLAND_DISPLAY="$sock" timeout 20 grim "$XDG_PICTURES_DIR/$1" || { echo "FAIL: grim $1"; exit 1; }
+            [ -s "$XDG_PICTURES_DIR/$1" ] || { echo "FAIL: empty frame $1"; exit 1; }
+          }
+          cleanup() {
+            stop_cage
+            cp "$RUNNER_TEMP"/cage-*.log "$XDG_PICTURES_DIR/" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          # Phase 1, fresh home, default state: the opening wordmark in a dense burst. Its visible
+          # window is short (about 1.4 s hold, 2.5 s at most), so capture 18 frames 0.35 s apart.
+          start_cage intro
+          find_sock intro
+          sleep 1; live intro-1; cap frame-intro-1.png
+          echo "# frame,captured_at_unix" > "$XDG_PICTURES_DIR/intro-timestamps.txt"
+          for i in $(seq -w 1 18); do
+            sleep 0.35
+            live "seq-$i"
+            cap "frame-intro-seq-$i.png"
+            echo "frame-intro-seq-$i.png,$(date +%s.%N)" >> "$XDG_PICTURES_DIR/intro-timestamps.txt"
+          done
+          stop_cage
+          # Phase 2, a fresh synthetic home that has answered the first-run question through the
+          # CLI (everything optional off), with the opening animation off, so each launch opens
+          # straight on its page. The Play page goes first: its ping notice shows once.
+          export HORIZON_HOME="$RUNNER_TEMP/game-home-pages"
+          export HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/launcher-home-pages"
+          timeout 60 "$BIN" data deny all > "$XDG_PICTURES_DIR/data-deny-all.txt" 2>&1 \
+            || { echo "FAIL: data deny all"; exit 1; }
+          timeout 60 "$BIN" settings opening-animation off > "$XDG_PICTURES_DIR/settings-opening-off.txt" 2>&1 \
+            || { echo "FAIL: settings opening-animation off"; exit 1; }
+          # Play, then four more stills 0.6 s apart: shows whether the player moves, not how smoothly.
+          start_cage play
+          find_sock play
+          sleep 10; live play; cap frame-page-play.png
+          for i in 1 2 3 4; do
+            sleep 0.6; live "play-still-$i"; cap "frame-page-play-still-$i.png"
+          done
+          WAYLAND_DISPLAY="$sock" timeout 20 wlr-randr > "$XDG_PICTURES_DIR/wlr-randr.txt" 2>&1 || true
+          stop_cage
+          for page in instances mods servers versions notes settings specimen new-instance; do
+            export HORIZON_LAUNCHER_PAGE="$page"
+            start_cage "page-$page"
+            find_sock "page-$page"
+            sleep 10; live "page-$page"; cap "frame-page-$page.png"
+            stop_cage
+          done
+          unset HORIZON_LAUNCHER_PAGE
+          echo "capture sequence complete"
+          ls -la "$XDG_PICTURES_DIR"
+      - name: Evidence manifest
+        if: always()
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          mkdir -p "${{ runner.temp }}/captures"
+          {
+            echo "requested_sha=$SHA"
+            echo "git_head=$(git rev-parse HEAD)"
+            echo "workflow_sha=${{ github.workflow_sha }}"
+            echo "run_id=${{ github.run_id }}"
+            echo "run_attempt=${{ github.run_attempt }}"
+            [ -f launcher/target/release/horizon-launcher ] && echo "binary_sha256=$(sha256sum launcher/target/release/horizon-launcher | awk '{print $1}')"
+            rustc --version
+            cargo --version
+            dpkg -l cage grim wlr-randr mesa-vulkan-drivers 2>/dev/null | grep '^ii' || true
+            vulkaninfo --summary 2>/dev/null | grep -i -m2 "deviceName\|driverName" || true
+          } | tee "${{ runner.temp }}/captures/manifest.txt"
+      - name: Upload frames
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goattech-linux-shot
+          path: ${{ runner.temp }}/captures/
+          retention-days: 3
+          if-no-files-found: error
