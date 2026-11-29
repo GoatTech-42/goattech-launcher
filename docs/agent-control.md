@@ -242,8 +242,9 @@ turn the switch off.
 - **Confirm what can't be undone.** A command that deletes the player's things requires
   `confirm` and carries the MCP `destructiveHint`. In the game these are `world-delete`, `fill`
   and `setblock` (the table's `DESTRUCTIVE`); in the launcher, `remove`, `modpack remove`,
-  `mods remove`, `servers forget`, `account sign-out`, `data delete`, `game-args` and
-  `instance java` (`cli_tools::DESTRUCTIVE`).
+  `mods remove`, `servers forget`, `account sign-out`, `data delete`, `game-args`,
+  `instance java` and `multiplayer add` (`cli_tools::DESTRUCTIVE`). Setting `proxy`,
+  `minecraft-dir` or `server-dir` with `settings` needs it too (`cli_tools::CONFIRM_KEYS`).
   Without `confirm: true` the call is refused and the message says to ask the player. In the game
   CLI the flag is `--confirm`. The launcher CLI asks nothing: a person typing `remove` meant it.
 - **Ask before reaching out.** A command that sends data or reaches other people carries

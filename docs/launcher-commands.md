@@ -229,7 +229,7 @@ Show the launcher's settings, or set one (the Settings page): selected-version T
 - `KEY` (selected-version, minecraft-dir, server-dir, install-new-versions, prune-old-versions, keep-versions, opening-animation, proxy, while-playing, language, accent, background, native-profile)
 - `VALUE`: The new value (with KEY)
 
-MCP: `settings`.
+MCP: `settings`, needs `confirm: true` to set proxy, minecraft-dir, server-dir.
 
 ## `horizon-launcher game-args`
 
@@ -792,7 +792,7 @@ Add a server to the list.
 - `--name`: Its name in the list (default: Minecraft Server)
 - `--instance`
 
-MCP: `multiplayer_add`.
+MCP: `multiplayer_add`, needs `confirm: true`.
 
 ## `horizon-launcher multiplayer remove`
 

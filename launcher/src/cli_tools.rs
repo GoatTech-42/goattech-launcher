@@ -48,7 +48,31 @@ pub const DESTRUCTIVE: &[&str] = &[
     // `game_args` needs the confirm too.
     "game-args",
     "instance java",
+    // It writes an address into the list the player's next Play can join.
+    "multiplayer add",
 ];
+
+/// The `settings` keys that send the launcher's traffic through a proxy or move where the game
+/// and the server keep their files: setting one needs `confirm: true`. The other keys, and
+/// reading the settings, do not.
+pub const CONFIRM_KEYS: &[&str] = &["proxy", "minecraft-dir", "server-dir"];
+
+/// Whether a call of the CLI words `words` may set one of the `CONFIRM_KEYS` settings. argv turns
+/// `key` and `value` (a list too) into the positional words, so a value alone, a null key with a
+/// list value or a list key can all name a key. Only reading (neither given) and a plain string
+/// key outside `CONFIRM_KEYS` with a scalar value go without the confirm.
+pub fn setting_needs_confirm(words: &str, args: &Value) -> bool {
+    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
+    words == "settings"
+        && match (given("key"), given("value")) {
+            (None, None) => false,
+            (Some(Value::String(key)), value) => {
+                CONFIRM_KEYS.contains(&key.as_str())
+                    || matches!(value, Some(Value::Array(_) | Value::Object(_)))
+            }
+            _ => true,
+        }
+}
 
 /// Commands that send something or reach other people: only when the player asks.
 pub const OPEN_WORLD: &[&str] = &[
@@ -154,6 +178,12 @@ impl Tool {
             );
             required.push("confirm".into());
         }
+        if self.words() == "settings" {
+            props.insert(
+                "confirm".into(),
+                json!({ "type": "boolean", "description": "true once the player agreed: needed to set proxy, minecraft-dir or server-dir" }),
+            );
+        }
         let about = self
             .command
             .get_about()
@@ -178,6 +208,14 @@ impl Tool {
             return Err(format!(
                 "{} cannot be undone: ask the player, then call it with confirm: true",
                 self.name
+            ));
+        }
+        if setting_needs_confirm(&self.words(), args)
+            && args.get("confirm").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(format!(
+                "setting {} changes where the launcher connects or keeps files: ask the player, then call it with confirm: true",
+                args["key"].as_str().unwrap_or_default()
             ));
         }
         let text = |v: &Value| match v {
@@ -335,6 +373,8 @@ With No AI on, `mcp` and `agent-config` are hidden and refuse; every other comma
                 text += ", needs `confirm: true`";
             } else if OPEN_WORLD.contains(&words.as_str()) {
                 text += ", only when the player asks";
+            } else if words == "settings" {
+                text += &format!(", needs `confirm: true` to set {}", CONFIRM_KEYS.join(", "));
             }
             text
         } else {
@@ -520,11 +560,96 @@ mod tests {
                 .unwrap(),
             ["instance", "java", "i"]
         );
+        let add = tool("multiplayer_add");
+        assert_eq!(add.describe()["annotations"]["destructiveHint"], true);
+        assert!(add
+            .argv(&json!({ "address": "a.example" }))
+            .unwrap_err()
+            .contains("confirm"));
+        assert_eq!(
+            add.argv(&json!({ "address": "a.example", "confirm": true }))
+                .unwrap(),
+            ["multiplayer", "add", "a.example"]
+        );
         for words in DESTRUCTIVE.iter().chain(OPEN_WORLD) {
             assert!(
                 all().iter().any(|t| t.words() == *words),
                 "{words} is not a tool"
             );
         }
+    }
+
+    #[test]
+    fn some_settings_need_confirm() {
+        let settings = tool("settings");
+        assert!(settings.describe()["inputSchema"]["properties"]["confirm"].is_object());
+        assert!(!settings.describe()["inputSchema"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "confirm"));
+        for key in CONFIRM_KEYS {
+            let call = json!({ "key": key, "value": "x" });
+            assert!(
+                settings.argv(&call).unwrap_err().contains("confirm"),
+                "{key}"
+            );
+            let sure = json!({ "key": key, "value": "x", "confirm": true });
+            assert_eq!(settings.argv(&sure).unwrap(), ["settings", *key, "x"]);
+        }
+        // argv flattens a list into positional words: no shape of key or value dodges the gate.
+        for call in [
+            json!({ "value": ["proxy", "x"] }),
+            json!({ "key": null, "value": ["proxy", "x"] }),
+            json!({ "key": ["proxy"] }),
+            json!({ "value": "proxy" }),
+            json!({ "key": "accent", "value": ["proxy", "x"] }),
+        ] {
+            assert!(
+                settings.argv(&call).unwrap_err().contains("confirm"),
+                "{call}"
+            );
+        }
+        assert_eq!(
+            settings
+                .argv(&json!({ "value": ["proxy", "x"], "confirm": true }))
+                .unwrap(),
+            ["settings", "proxy", "x"]
+        );
+        assert_eq!(
+            settings
+                .argv(&json!({ "key": null, "value": null }))
+                .unwrap(),
+            ["settings"]
+        );
+        for key in [json!(["proxy"]), json!(["accent"]), json!(5), json!(true)] {
+            let call = json!({ "key": key, "value": "x" });
+            assert!(
+                settings.argv(&call).unwrap_err().contains("confirm"),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            settings
+                .argv(&json!({ "key": ["proxy"], "value": "x", "confirm": true }))
+                .unwrap(),
+            ["settings", "proxy", "x"]
+        );
+        // Only a boolean true confirms.
+        for confirm in [json!("true"), json!(1), json!(false), json!(null)] {
+            let call = json!({ "key": "proxy", "value": "x", "confirm": confirm });
+            assert!(
+                settings.argv(&call).unwrap_err().contains("confirm"),
+                "{confirm}"
+            );
+        }
+        // Reading, and the keys that move nothing, need no confirm.
+        assert_eq!(settings.argv(&json!({})).unwrap(), ["settings"]);
+        assert_eq!(
+            settings
+                .argv(&json!({ "key": "accent", "value": "teal" }))
+                .unwrap(),
+            ["settings", "accent", "teal"]
+        );
     }
 }
