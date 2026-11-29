@@ -587,7 +587,7 @@ impl Launcher {
                         )
                         .child(
                             shell::text(night::CAPTION, c(n.muted))
-                                .text_size(px(theme::chrome(11.)))
+                                .text_size(px(theme::chrome(12.)))
                                 .line_height(px(theme::chrome(17.)))
                                 .w_full()
                                 .truncate()
@@ -595,7 +595,7 @@ impl Launcher {
                         )
                         .child(
                             shell::text(night::CAPTION, c(n.muted))
-                                .text_size(px(theme::chrome(11.)))
+                                .text_size(px(theme::chrome(12.)))
                                 .line_height(px(theme::chrome(17.)))
                                 .w_full()
                                 .truncate()
@@ -633,7 +633,7 @@ impl Launcher {
                     )
                     .child(
                         shell::text(night::CAPTION, c(n.muted))
-                            .text_size(px(theme::chrome(11.)))
+                            .text_size(px(theme::chrome(12.)))
                             .line_height(px(theme::chrome(17.)))
                             .child(tr("new instance").to_string()),
                     ),
@@ -652,7 +652,7 @@ impl Launcher {
             .child(
                 shell::text(night::CAPTION, c(n.muted))
                     .font_family(theme::PIXEL)
-                    .text_size(px(theme::chrome(11.)))
+                    .text_size(px(theme::chrome(12.)))
                     .line_height(px(theme::chrome(17.)))
                     .child(tr("playing next").to_string()),
             )
@@ -763,8 +763,8 @@ impl Launcher {
             stage = stage.child(
                 shell::text(night::CAPTION, c(n.ink))
                     .font_family(theme::PIXEL)
-                    .text_size(px(12.))
-                    .line_height(px(17.))
+                    .text_size(px(theme::chrome(12.)))
+                    .line_height(px(theme::chrome(17.)))
                     .child(who.to_lowercase()),
             );
         }
@@ -807,8 +807,8 @@ impl Launcher {
         } else {
             stage.child(
                 shell::text(night::CAPTION, c(n.muted))
-                    .text_size(px(12.))
-                    .line_height(px(17.))
+                    .text_size(px(theme::chrome(12.)))
+                    .line_height(px(theme::chrome(17.)))
                     .child(tr("preview player").to_string()),
             )
         }
@@ -1169,7 +1169,7 @@ impl Launcher {
             })
             .bg(alpha(n.page, 0.6))
             .font_family(theme::MONO)
-            .text_size(px(12.))
+            .text_size(px(theme::chrome(12.)))
             .cursor_text()
             .child(line_edit::content(
                 &self.friend_code,
