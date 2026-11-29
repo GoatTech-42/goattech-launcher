@@ -8,6 +8,7 @@
 //! one game folder. Nothing here reaches the network.
 
 use crate::mojang;
+use crate::untrusted;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -125,12 +126,32 @@ fn allowed(rules: &Value, os: &str, on: &[&str]) -> bool {
     allow
 }
 
-/// A version file.
+/// A version file, capped: past `untrusted::MAX_VERSION_FILE` it is not one, and the error
+/// says so; nothing launches with it.
 pub fn read(path: &Path) -> Result<Value, String> {
-    fs::read_to_string(path)
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    let text = match untrusted::read_string_capped(path, untrusted::MAX_VERSION_FILE) {
+        Ok(text) => text,
+        Err(untrusted::CappedRead::TooBig) => {
+            return Err(format!(
+                "{}: bigger than the {} MiB version file cap; not launching with it",
+                path.display(),
+                untrusted::MAX_VERSION_FILE >> 20
+            ));
+        }
+        Err(untrusted::CappedRead::NotUtf8) => {
+            return Err(format!(
+                "{}: stream did not contain valid UTF-8",
+                path.display()
+            ));
+        }
+        Err(untrusted::CappedRead::NotFound) => {
+            return Err(format!("{}: not found", path.display()));
+        }
+        Err(untrusted::CappedRead::Io(e)) => {
+            return Err(format!("{}: {e}", path.display()));
+        }
+    };
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// A library's name without its version: `group:artifact[:classifier]`.
@@ -290,8 +311,18 @@ pub fn game_assets(version: &Value, minecraft: &Path, game_dir: &Path) -> Result
     let index = assets
         .join("indexes")
         .join(mojang::relative(&format!("{id}.json"))?);
-    let Ok(text) = fs::read_to_string(&index) else {
-        return Ok(assets);
+    let text = match untrusted::read_string_capped(&index, untrusted::MAX_VERSION_FILE) {
+        Ok(text) => text,
+        // An "index" past the cap is not one: fail closed, naming it.
+        Err(untrusted::CappedRead::TooBig) => {
+            return Err(format!(
+                "{}: bigger than the {} MiB version file cap",
+                index.display(),
+                untrusted::MAX_VERSION_FILE >> 20
+            ));
+        }
+        // Missing or unreadable, as before: the asset store itself, no remap.
+        Err(_) => return Ok(assets),
     };
     let index: Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", index.display()))?;

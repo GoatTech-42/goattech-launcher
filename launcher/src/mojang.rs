@@ -294,7 +294,17 @@ fn link_stays_inside(link: &Path, target: &str) -> bool {
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    use crate::untrusted::{read_string_capped, CappedRead, MAX_VERSION_FILE};
+    let text = read_string_capped(path, MAX_VERSION_FILE).map_err(|e| match e {
+        CappedRead::TooBig => format!(
+            "{}: bigger than the {} MiB version file cap",
+            path.display(),
+            MAX_VERSION_FILE >> 20
+        ),
+        CappedRead::NotUtf8 => format!("{}: stream did not contain valid UTF-8", path.display()),
+        CappedRead::NotFound => format!("{}: not found", path.display()),
+        CappedRead::Io(e) => format!("{}: {e}", path.display()),
+    })?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 

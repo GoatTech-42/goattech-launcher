@@ -834,3 +834,25 @@ fn a_stream_cut_mid_way_leaves_nothing_under_the_final_name() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The download path's JSON read is capped like the launch path's.
+#[test]
+fn a_json_read_past_the_version_file_cap_is_refused_by_name() {
+    use crate::untrusted::MAX_VERSION_FILE;
+    let dir = scratch("read-json-cap");
+    fs::create_dir_all(&dir).unwrap();
+    let pad = |len: u64| {
+        let mut bytes = b"{}".to_vec();
+        bytes.resize(len as usize, b' ');
+        bytes
+    };
+    let at = dir.join("at.json");
+    fs::write(&at, pad(MAX_VERSION_FILE)).unwrap();
+    assert!(read_json(&at).is_ok());
+    let past = dir.join("past.json");
+    fs::write(&past, pad(MAX_VERSION_FILE + 1)).unwrap();
+    let e = read_json(&past).unwrap_err();
+    assert!(e.starts_with(&past.display().to_string()), "{e}");
+    assert!(e.contains("version file cap"), "{e}");
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -648,3 +648,53 @@ fn a_native_the_rules_disallow_is_not_opened_and_one_they_allow_is() {
     // Nothing but the empty folder was made for the skipped libraries.
     assert_eq!(fs::read_dir(&natives).unwrap().count(), 0);
 }
+
+/// A version file padded with trailing spaces to exactly `len` bytes.
+fn padded(len: u64) -> Vec<u8> {
+    let mut bytes = modern().to_string().into_bytes();
+    bytes.resize(len as usize, b' ');
+    bytes
+}
+
+#[test]
+fn a_version_file_at_the_cap_reads_and_one_past_it_is_refused_by_name() {
+    let dir = scratch("version-cap");
+    fs::create_dir_all(&dir).unwrap();
+    let at = dir.join("at.json");
+    fs::write(&at, padded(untrusted::MAX_VERSION_FILE)).unwrap();
+    assert_eq!(read(&at).unwrap(), modern());
+    // A planted oversized version file: an error naming the file and the cap.
+    let past = dir.join("past.json");
+    fs::write(&past, padded(untrusted::MAX_VERSION_FILE + 1)).unwrap();
+    let e = read(&past).unwrap_err();
+    assert!(e.starts_with(&past.display().to_string()), "{e}");
+    assert!(e.contains("4 MiB version file cap"), "{e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_asset_index_past_the_cap_fails_closed_and_one_at_it_reads() {
+    let dir = scratch("index-cap");
+    let (mc, game) = (dir.join("mc"), dir.join("game"));
+    let indexes = under(&mc, "assets/indexes");
+    fs::create_dir_all(&indexes).unwrap();
+    let version = |id: &str| json!({"id": "x", "assetIndex": {"id": id}});
+    let body = json!({"objects": {}}).to_string().into_bytes();
+    let pad = |len: u64| {
+        let mut bytes = body.clone();
+        bytes.resize(len as usize, b' ');
+        bytes
+    };
+    fs::write(indexes.join("at.json"), pad(untrusted::MAX_VERSION_FILE)).unwrap();
+    assert_eq!(
+        game_assets(&version("at"), &mc, &game).unwrap(),
+        mc.join("assets")
+    );
+    let past = indexes.join("past.json");
+    fs::write(&past, pad(untrusted::MAX_VERSION_FILE + 1)).unwrap();
+    let e = game_assets(&version("past"), &mc, &game).unwrap_err();
+    assert!(e.starts_with(&past.display().to_string()), "{e}");
+    assert!(e.contains("version file cap"), "{e}");
+    assert!(!game.exists());
+    let _ = fs::remove_dir_all(&dir);
+}

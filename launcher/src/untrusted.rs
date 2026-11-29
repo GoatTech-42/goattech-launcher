@@ -62,6 +62,10 @@ pub(crate) fn read_body_capped(reader: impl Read, cap: u64) -> Result<Vec<u8>, C
     Ok(bytes)
 }
 
+/// Version files and asset indexes the launch path parses: Mojang's are 45 KB and ~600 KB
+/// today, modded profiles well under. Past this a "version file" is not one.
+pub(crate) const MAX_VERSION_FILE: u64 = 4 << 20;
+
 /// Settings files (options.txt, horizon-graphics.txt): kilobytes of `key:value` lines in
 /// practice; past 1 MiB the file is not settings and is treated as unreadable (upstream
 /// horizon #20120).
