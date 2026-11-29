@@ -819,6 +819,9 @@ impl Launcher {
     pub(super) fn play_action(&self, ready: bool, subtitle: &str, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let running = self.client.is_some() || self.starting_client.is_some();
+        // Heights are Action::Main's scaled default (theme::play()): the labels' text scales
+        // with the window, so the button's height does too (p166; track 1 measured the pinned
+        // 56px at 2.6px of slack at 2560x1440, clipping only past a 1.26 scale).
         // The status word is the selected instance's own: only the instance actually started
         // reads "running" - another selection keeps its "launch" while the global gate below
         // still blocks a second start (upstream horizon #21074).
@@ -847,7 +850,6 @@ impl Launcher {
                 .gap(px(10.))
                 .child(
                     action("play", Action::Main, &t)
-                        .h(px(night::PLAY))
                         .text_size(px(theme::chrome(20.)))
                         .min_w(px(260.))
                         .cursor_default()
@@ -872,7 +874,6 @@ impl Launcher {
         ) {
             return div().flex().child(
                 action("play", Action::Main, &t)
-                    .h(px(night::PLAY))
                     .text_size(px(theme::chrome(20.)))
                     .min_w(px(320.))
                     .child(label(tr("new instance").to_string()))
@@ -886,7 +887,6 @@ impl Launcher {
         let live = !matches!(press, PlayPress::Nothing);
         // The concept's Play wears the instance's facts as a small second line.
         let mut play = action("play", Action::Main, &t)
-            .h(px(night::PLAY))
             .text_size(px(theme::chrome(20.)))
             .min_w(px(320.))
             .child(
@@ -961,7 +961,7 @@ impl Launcher {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .h(px(night::PLAY))
+                        .h(px(theme::play()))
                         .w(px(56.))
                         .ml(px(3.))
                         .opacity(if live { 1. } else { 0.45 })
@@ -1757,5 +1757,50 @@ mod tests {
         for (name, k) in &differs {
             assert!(k.same(k), "{name} matches itself");
         }
+    }
+
+    /// Play's height scales with the window (p166): theme::play() is night::PLAY at the base
+    /// size and grows to 1.2x at 2560x1440, and play_action pins no fixed height over
+    /// Action::Main's scaled default - the source is checked so a re-pin shows up red.
+    #[test]
+    fn play_height_scales_with_the_window() {
+        // Restores the scale the test sets, on a failed assert too (QA2): no other test in the
+        // crate reads the scale - the theme scale_tests exercise the pure ui_scale() - but a
+        // later one might, and a panic must not leave it changed.
+        struct ScaleRestore;
+        impl Drop for ScaleRestore {
+            fn drop(&mut self) {
+                theme::set_ui_scale(1028., 780.);
+            }
+        }
+        let _restore = ScaleRestore;
+        theme::set_ui_scale(1028., 780.);
+        assert_eq!(theme::play(), night::PLAY, "base size");
+        theme::set_ui_scale(2560., 1440.);
+        assert!(
+            (theme::play() - night::PLAY * 1.2).abs() < 0.001,
+            "the clamp at 2560x1440"
+        );
+        theme::set_ui_scale(1600., 1000.);
+        let mid = theme::play();
+        assert!(
+            mid > night::PLAY && mid < night::PLAY * 1.2,
+            "between the two: {mid}"
+        );
+        // The pin stays out of play_action (and its chevron follows the scaled height). The
+        // same include_str! access as the keyboard-control-path pin above.
+        let source = include_str!("home.rs");
+        let start = source.find("fn play_action").unwrap();
+        let end = source.find("fn home_actions").unwrap();
+        let body = &source[start..end];
+        assert!(
+            !body.contains("night::PLAY"),
+            "play_action pins no fixed Play height"
+        );
+        assert_eq!(
+            body.matches(".h(px(theme::play()))").count(),
+            1,
+            "the split control's chevron follows the scaled height"
+        );
     }
 }
