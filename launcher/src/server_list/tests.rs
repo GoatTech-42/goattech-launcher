@@ -87,6 +87,46 @@ fn reads_the_shown_servers_with_their_pictures() {
     assert!(List::load(home.as_path()).servers().is_empty());
 }
 
+/// A `hidden` flag another tool wrote as a float or double hides as the game reads it (the low
+/// byte of its floor): neither the Multiplayer screen nor an export lists the entry.
+#[test]
+fn a_floating_point_hidden_flag_hides_on_the_screen_and_in_an_export() {
+    let home = scratch("float-hidden");
+    for hidden in [Tag::Float(1.0f32.to_bits()), Tag::Double(1.0f64.to_bits())] {
+        let root = NamedTag {
+            name: "".into(),
+            tag: Tag::compound([(
+                "servers",
+                Tag::List(vec![
+                    Tag::compound([("name", s("Shown")), ("ip", s("shown.example"))]),
+                    Tag::compound([
+                        ("name", s("Hidden")),
+                        ("ip", s("hidden.example")),
+                        ("hidden", hidden),
+                    ]),
+                ]),
+            )]),
+        };
+        let bytes = nbt::write_named(&root, Limits::default()).unwrap();
+        fs::write(home.join(FILE), &bytes).unwrap();
+        let list = List::load(&home);
+        assert_eq!(
+            list.servers()
+                .iter()
+                .map(|server| server.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Shown"],
+            "the Multiplayer screen hides it"
+        );
+        assert_eq!(
+            entries_of(&list.shown_file().unwrap()).len(),
+            1,
+            "an export hides the same entry"
+        );
+    }
+    let _ = fs::remove_dir_all(&home);
+}
+
 #[test]
 fn adding_and_removing_keeps_every_other_field_and_the_hidden_servers() {
     let home = scratch("keeps");

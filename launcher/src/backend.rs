@@ -2205,8 +2205,9 @@ fn tail_of(file: &Path, lines: usize) -> Result<String, String> {
     Ok(all[all.len().saturating_sub(lines)..].join("\n") + "\n")
 }
 
-/// A log to share or print outside the launcher: the whole file when it is short, else its
-/// end from a line start, bounded by tail_of's window.
+/// A log to share or print outside the launcher: its whole logical lines when it is short
+/// (line ends normalized to `\n`, a trailing newline appended, invalid UTF-8 read lossy), else
+/// its end from a line start, bounded by tail_of's window.
 pub fn log_tail(file: &Path) -> Result<String, String> {
     tail_of(file, usize::MAX)
 }
