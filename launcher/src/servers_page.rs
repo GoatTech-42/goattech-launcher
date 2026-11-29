@@ -3034,10 +3034,10 @@ impl Launcher {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(t.on_accent)
-                .text_size(px(theme::chrome(12.)))
                 .cursor_pointer()
-                .when(on, |d| d.child("✓"))
+                .when(on, |d| {
+                    d.child(blocks::chrome_icon("check", 12., t.on_accent))
+                })
         };
         let eula_key = self.key_handle("create-eula", cx);
         let eula_line = div()

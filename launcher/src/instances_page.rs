@@ -1323,9 +1323,9 @@ impl Launcher {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_color(t.on_accent)
-                                        .text_size(px(theme::chrome(12.)))
-                                        .when(on, |d| d.child("\u{2713}"))
+                                        .when(on, |d| {
+                                            d.child(blocks::chrome_icon("check", 12., t.on_accent))
+                                        })
                                         .when(!busy, |d| {
                                             d.cursor_pointer().on_click(cx.listener(
                                                 move |this, _: &ClickEvent, _, cx| {
