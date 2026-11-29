@@ -42,7 +42,8 @@ fn session_tools() -> Value {
             "join": { "type": "string", "description": "Join a friend's world with its invite code. Only when the player asks." },
             "server": { "type": "string", "description": "Join this server at once: an address, or a server of the instance's list (multiplayer_list) by name or position. Only when the player asks." },
             "offscreen": { "type": "boolean", "description": "Render without showing a window (game_screenshot still works)." },
-            "arg": { "type": "array", "items": { "type": "string" }, "description": "Extra game arguments, passed through as-is (for example \"--server-thread\")." } } } },
+            "arg": { "type": "array", "items": { "type": "string" }, "description": "Extra game arguments, passed through as-is (for example \"--server-thread\"). Needs confirm: true." },
+            "confirm": { "type": "boolean", "description": "true once the player agreed to server or arg: they join an address and pass flags the launcher does not check." } } } },
         { "name": "server", "description": "Start a Horizon dedicated server. It runs until server_stop or the end of this MCP session. Requires agreeing to the Minecraft EULA. CLI: horizon-launcher server",
           "inputSchema": { "type": "object", "properties": { "version": version, "dir": { "type": "string", "description": "The server's folder. Default: the launcher's server folder." }, "accept_eula": { "type": "boolean", "description": "Agree to the Minecraft EULA (https://aka.ms/MinecraftEULA) on the player's behalf. Only with their consent." } } } },
         { "name": "server_command", "description": "Send a console command to the server started with server (for example \"list\" or \"say hello\"), and return the lines it printed in reply.",
@@ -68,10 +69,24 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// Whether a `play` call joins a server or passes game arguments, which need `confirm: true`.
+fn play_needs_confirm(args: &Value) -> bool {
+    arg_str(args, "server").is_some()
+        || args
+            .get("arg")
+            .and_then(Value::as_array)
+            .is_some_and(|extra| !extra.is_empty())
+}
+
 impl Session {
     fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
         match name {
             "play" => {
+                if play_needs_confirm(args)
+                    && args.get("confirm").and_then(Value::as_bool) != Some(true)
+                {
+                    return Err("play with server or arg joins an address or passes flags nothing checks: ask the player, then call it with confirm: true".into());
+                }
                 if self.client.as_ref().is_some_and(|c| c.finished().is_none()) {
                     return Err("The client is already running.".into());
                 }
@@ -352,6 +367,24 @@ pub fn serve() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_needs_confirm_only_for_a_server_or_game_arguments() {
+        assert!(play_needs_confirm(&json!({ "server": "play.example" })));
+        assert!(play_needs_confirm(&json!({ "arg": ["--server-thread"] })));
+        assert!(play_needs_confirm(
+            &json!({ "world": "w", "server": "1", "arg": [] })
+        ));
+        for plain in [
+            json!({}),
+            json!({ "world": "w", "creative": true, "offscreen": true }),
+            json!({ "server": "" }),
+            json!({ "arg": [] }),
+            json!({ "join": "CODE", "version": "v1" }),
+        ] {
+            assert!(!play_needs_confirm(&plain), "{plain}");
+        }
+    }
 
     #[test]
     fn the_server_advertises_what_it_serves() {

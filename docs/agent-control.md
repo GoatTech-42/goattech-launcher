@@ -37,7 +37,8 @@ An agent adds one server, `horizon-launcher mcp`. It holds:
   as a child process and returns what it printed. A new CLI command is a new tool with no extra
   code.
 - **Session tools**, which keep something running between calls:
-  - `play` (the game, under control: `world`, `creative`, `join`, `offscreen`, `arg`);
+  - `play` (the game, under control: `world`, `creative`, `join`, `server`, `offscreen`, `arg`;
+    `server` and `arg` need `confirm: true`);
   - `server`, `server_command`, `server_log`, `server_stop`;
   - `account_sign_in`, `account_list`.
 - **The game's tools.** It runs the selected version's `horizon-ctl mcp` (shipped beside the
