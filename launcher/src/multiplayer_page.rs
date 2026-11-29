@@ -10,8 +10,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// servers.dat has two writers: a foreground edit and the background read's `add_official`.
-/// One lock around each read-modify-write, so neither can lose the other's write.
+/// One lock around each read-modify-write, so neither can lose the other's write. The guard
+/// protects no data of its own, so a poisoned lock (a panic while it was held) still
+/// serializes: take it instead of panicking.
 static SERVER_LIST_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The lock, even poisoned: what it serializes carries no state the poison could corrupt.
+fn server_list_io() -> std::sync::MutexGuard<'static, ()> {
+    SERVER_LIST_IO.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Default)]
 pub(super) struct Multiplayer {
@@ -87,7 +94,7 @@ impl Launcher {
             // No .await while the lock is held, so the guard never crosses a suspension point
             // and this future stays Send. Foreground edits take the same lock: a background
             // add_official and an edit can't lose each other's write.
-            let _guard = SERVER_LIST_IO.lock().unwrap();
+            let _guard = server_list_io();
             // A list that can't be read is the game's to report: the page shows it empty.
             let _ = server_list::add_official(&read, &official, &previous);
             server_list::List::load(&read).servers()
@@ -109,7 +116,7 @@ impl Launcher {
         self.multiplayer.error = {
             // The background read's add_official takes the same lock: neither this edit nor
             // that read-modify-write can lose the other's write.
-            let _guard = SERVER_LIST_IO.lock().unwrap();
+            let _guard = server_list_io();
             server_list::List::load_for_edit(&home)
                 .and_then(|mut list| edit(&mut list).and_then(|()| list.save(&home)))
                 .err()
