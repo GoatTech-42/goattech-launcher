@@ -166,8 +166,8 @@ impl Launcher {
             .child(
                 shell::text(night::DISPLAY, c(n.ink))
                     .font_family(theme::PIXEL)
-                    .text_size(px(26.))
-                    .line_height(px(30.))
+                    .text_size(px(theme::chrome(26.)))
+                    .line_height(px(theme::chrome(30.)))
                     .child(name.clone()),
             )
             .child(self.home_stage(cx))
@@ -429,12 +429,12 @@ impl Launcher {
                         .child(
                             shell::text(night::UI, c(n.ink))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .line_height(px(16.))
+                                .line_height(px(theme::chrome(16.)))
                                 .child(name),
                         )
                         .child(
                             shell::text(night::CAPTION, c(n.muted))
-                                .line_height(px(13.))
+                                .line_height(px(theme::chrome(13.)))
                                 .child(how),
                         ),
                 )
@@ -478,8 +478,8 @@ impl Launcher {
                     .child(
                         shell::text(night::TITLE, c(n.ink))
                             .font_family(theme::PIXEL)
-                            .text_size(px(20.))
-                            .line_height(px(25.))
+                            .text_size(px(theme::chrome(20.)))
+                            .line_height(px(theme::chrome(25.)))
                             .child("goattech"),
                     )
                     .child(
@@ -848,7 +848,7 @@ impl Launcher {
                 .child(
                     action("play", Action::Main, &t)
                         .h(px(night::PLAY))
-                        .text_size(px(20.))
+                        .text_size(px(theme::chrome(20.)))
                         .min_w(px(260.))
                         .cursor_default()
                         .child(label(busy)),
@@ -873,7 +873,7 @@ impl Launcher {
             return div().flex().child(
                 action("play", Action::Main, &t)
                     .h(px(night::PLAY))
-                    .text_size(px(20.))
+                    .text_size(px(theme::chrome(20.)))
                     .min_w(px(320.))
                     .child(label(tr("new instance").to_string()))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -887,7 +887,7 @@ impl Launcher {
         // The concept's Play wears the instance's facts as a small second line.
         let mut play = action("play", Action::Main, &t)
             .h(px(night::PLAY))
-            .text_size(px(20.))
+            .text_size(px(theme::chrome(20.)))
             .min_w(px(320.))
             .child(
                 div()
