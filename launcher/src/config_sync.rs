@@ -78,6 +78,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::untrusted::{read_capped, CappedRead, MAX_SETTINGS};
+
 /// The file a group syncs, in each instance's game folder.
 pub const OPTIONS_FILE: &str = "options.txt";
 /// Backups sit next to the file as `options.txt.gtsync-backup-<seconds>-<nanos>-<pid>`.
@@ -768,14 +770,21 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// An exact copy of the file next to itself before any sync write touches it, under a
 /// unique name (two backups in one second can never overwrite each other). Backups a sync
 /// made (by the BACKUP_INFIX name) are pruned to the newest KEEP_BACKUPS per file.
+/// Reads the file whole: for the launcher's own group file. An instance's options.txt goes
+/// through `backup_bytes` with the bytes the capped read already verified.
 fn backup(path: &Path) -> Result<PathBuf, String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    backup_bytes(path, &bytes)
+}
+
+/// `backup` of bytes already read: the copy is exactly `bytes`, and the file is not opened again.
+fn backup_bytes(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let to = path.with_file_name(format!(
         "{}{BACKUP_INFIX}{}",
         path.file_name().unwrap_or_default().to_string_lossy(),
         unique_suffix()
     ));
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    write_atomic(&to, &bytes)?;
+    write_atomic(&to, bytes)?;
     prune_backups(path);
     Ok(to)
 }
@@ -870,14 +879,16 @@ fn write_local_guarded(
     file: &OptionsFile,
     changes: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
-    let now = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let now = read_options(path)?.ok_or_else(|| format!("{}: not found", path.display()))?;
     if now != original {
         return Err(format!(
             "{} changed while syncing; nothing was written - the next pass picks it up",
             path.display()
         ));
     }
-    backup(path)?;
+    // The copy is of the bytes just read under the cap and compared, never a second read of the
+    // file: a writer that grows it after the compare cannot make this allocate past the cap.
+    backup_bytes(path, &now)?;
     write_atomic(path, &file.with_changes(changes))
 }
 
@@ -901,15 +912,30 @@ fn write_shared(
     write_atomic(&path, &file.with_changes(&BTreeMap::new()))
 }
 
+/// An instance's options.txt, all of it: the instance's folder can come from an import, so a file
+/// past `MAX_SETTINGS` is an error (the read stops one byte past the cap, enough to tell, and no
+/// pass goes on to move a value or write over it). None when the file is not there.
+fn read_options(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match read_capped(path, MAX_SETTINGS) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(CappedRead::NotFound) => Ok(None),
+        Err(CappedRead::TooBig) => Err(format!(
+            "{}: past the settings read cap; nothing was changed",
+            path.display()
+        )),
+        Err(CappedRead::NotUtf8) => Err(format!("{}: not readable", path.display())),
+        Err(CappedRead::Io(e)) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 fn read_local(home: &Path) -> Result<Option<(Vec<u8>, OptionsFile)>, String> {
     let path = home.join(OPTIONS_FILE);
-    match fs::read(&path) {
-        Ok(bytes) => {
+    match read_options(&path)? {
+        Some(bytes) => {
             let file = OptionsFile::parse(&bytes)?;
             Ok(Some((bytes, file)))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        None => Ok(None),
     }
 }
 

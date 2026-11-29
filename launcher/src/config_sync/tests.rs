@@ -1527,3 +1527,86 @@ fn a_kept_key_keeps_its_pending_change_through_a_set_change() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+/// The settings read cap (named by path: the pre-patch file does not import it).
+const CAP: u64 = crate::untrusted::MAX_SETTINGS;
+
+/// An options.txt of exactly `len` bytes: real lines, then one padding setting.
+fn options_of_len(len: usize) -> String {
+    let base = "version:3465\nfov:90\n";
+    let pad = len - base.len() - "pad:\n".len();
+    format!("{base}pad:{}\n", "x".repeat(pad))
+}
+
+#[test]
+fn an_options_file_at_the_read_cap_reads_and_one_byte_past_it_is_an_error() {
+    let (root, _data, a, _b) = scratch("cap");
+    put(&a, &options_of_len(CAP as usize));
+    let (bytes, file) = read_local(&a).unwrap().unwrap();
+    assert_eq!(bytes.len() as u64, CAP);
+    assert_eq!(file.values().get("fov").unwrap(), b"90");
+    put(&a, &options_of_len(CAP as usize + 1));
+    let err = read_local(&a).err().unwrap();
+    assert!(err.contains("past the settings read cap"), "{err}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_sync_pass_over_an_options_file_past_the_cap_refuses_and_writes_nothing() {
+    let (root, data, a, _b) = scratch("bigjoin");
+    put(&a, &options_of_len(CAP as usize + 1));
+    let before = fs::read(a.join(OPTIONS_FILE)).unwrap();
+    let err = join(&data, &a, "main", None).err().unwrap();
+    assert!(err.contains("past the settings read cap"), "{err}");
+    assert_eq!(fs::read(a.join(OPTIONS_FILE)).unwrap(), before);
+    assert!(backups(&a).is_empty(), "no backup, no write");
+    assert!(
+        read_shared(&data, "main").unwrap().is_empty(),
+        "the group was not seeded from it"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_guarded_write_re_read_is_capped_too() {
+    let (root, _data, a, _b) = scratch("bigguard");
+    let path = a.join(OPTIONS_FILE);
+    put(&a, &options_of_len(CAP as usize + 1));
+    let before = fs::read(&path).unwrap();
+    let file = OptionsFile::parse(b"fov:1\n").unwrap();
+    let err = write_local_guarded(&path, b"fov:1\n", &file, &BTreeMap::new())
+        .err()
+        .unwrap();
+    assert!(err.contains("past the settings read cap"), "{err}");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(backups(&a).is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_local_backup_copies_the_verified_bytes_and_never_reads_the_file_again() {
+    let (root, _data, a, _b) = scratch("bakbytes");
+    let path = a.join(OPTIONS_FILE);
+    // The file on disk is now far past the cap (a writer grew it after the compare): the backup
+    // of the verified snapshot still succeeds with exactly the snapshot, reading nothing from it.
+    put(&a, &options_of_len(CAP as usize * 4));
+    let to = backup_bytes(&path, b"fov:90\n").unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"fov:90\n");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_guarded_write_backs_up_the_bytes_it_verified() {
+    let (root, _data, a, _b) = scratch("bakverified");
+    let path = a.join(OPTIONS_FILE);
+    put(&a, "version:3465\nfov:90\n");
+    let (original, file) = read_local(&a).unwrap().unwrap();
+    let mut changes = BTreeMap::new();
+    changes.insert("fov".to_string(), b"70".to_vec());
+    write_local_guarded(&path, &original, &file, &changes).unwrap();
+    let made = backups(&a);
+    assert_eq!(made.len(), 1);
+    assert_eq!(fs::read(&made[0]).unwrap(), original);
+    assert!(get(&a).contains("fov:70"));
+    let _ = fs::remove_dir_all(root);
+}
