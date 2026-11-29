@@ -43,6 +43,11 @@ pub const DESTRUCTIVE: &[&str] = &[
     "unshare-log",
     // It sets shell commands the next Play runs: the player says yes first.
     "instance launch",
+    // They set what the next Play starts the game with: the game's arguments, and an
+    // instance's Java home, memory and JVM arguments. The gate is per command, so reading
+    // `game_args` needs the confirm too.
+    "game-args",
+    "instance java",
 ];
 
 /// Commands that send something or reach other people: only when the player asks.
@@ -495,6 +500,25 @@ mod tests {
                 .argv(&json!({ "tag": "v1", "confirm": true }))
                 .unwrap(),
             ["remove", "v1"]
+        );
+        // What the next Play starts the game with is the player's yes, reads included.
+        let args = tool("game_args");
+        assert_eq!(args.describe()["annotations"]["destructiveHint"], true);
+        assert!(args.argv(&json!({})).unwrap_err().contains("confirm"));
+        assert_eq!(
+            args.argv(&json!({ "confirm": true })).unwrap(),
+            ["game-args"]
+        );
+        let java = tool("instance_java");
+        assert_eq!(java.describe()["annotations"]["destructiveHint"], true);
+        assert!(java
+            .argv(&json!({ "instance": "i" }))
+            .unwrap_err()
+            .contains("confirm"));
+        assert_eq!(
+            java.argv(&json!({ "instance": "i", "confirm": true }))
+                .unwrap(),
+            ["instance", "java", "i"]
         );
         for words in DESTRUCTIVE.iter().chain(OPEN_WORLD) {
             assert!(
