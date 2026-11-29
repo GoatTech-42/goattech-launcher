@@ -158,3 +158,23 @@ fn a_copy_gets_the_next_free_name_in_its_folder_and_level_dat() {
     );
     fs::remove_dir_all(&home).unwrap();
 }
+
+/// A corrupt or impossible LastPlayed never panics and never outranks real worlds: zero and
+/// negative use the file's mtime, a huge one falls back instead of overflowing SystemTime
+/// (upstream horizon #18537).
+#[test]
+fn impossible_last_played_falls_back_to_the_file_mtime() {
+    let changed = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    assert_eq!(last_played(0, changed), changed);
+    assert_eq!(last_played(-5, changed), changed);
+    assert_eq!(
+        last_played(1_700_000_000_000, changed),
+        UNIX_EPOCH + Duration::from_millis(1_700_000_000_000)
+    );
+    assert_eq!(
+        last_played(32_503_680_000_000, changed),
+        UNIX_EPOCH + Duration::from_millis(32_503_680_000_000)
+    );
+    assert_eq!(last_played(32_503_680_000_001, changed), changed);
+    assert_eq!(last_played(i64::MAX, changed), changed);
+}

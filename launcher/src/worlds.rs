@@ -56,6 +56,20 @@ fn level_dat(path: &Path) -> Option<Tag> {
     Some(nbt::read_named(&raw, Limits::default()).ok()?.0.tag)
 }
 
+/// When a world was last played: level.dat's `LastPlayed` (epoch millis) when positive and
+/// plausible, else the file's mtime. A corrupt or absurd timestamp falls back, never panics:
+/// past the platform's limits `SystemTime + Duration` overflows (upstream horizon #18537),
+/// and the ceiling keeps even representable nonsense (a far-future date sorts a world ahead
+/// of every real one) out. Below the ceiling the add cannot overflow on any platform.
+fn last_played(millis: i64, changed: SystemTime) -> SystemTime {
+    /// The latest believable LastPlayed: the year 3000 in epoch millis.
+    const MAX_LAST_PLAYED_MS: i64 = 32_503_680_000_000;
+    match millis {
+        m if m > 0 && m <= MAX_LAST_PLAYED_MS => UNIX_EPOCH + Duration::from_millis(m as u64),
+        _ => changed,
+    }
+}
+
 fn read(path: &Path) -> Option<World> {
     let dat = path.join("level.dat");
     let changed = fs::metadata(&dat).and_then(|m| m.modified()).ok()?;
@@ -83,10 +97,7 @@ fn read(path: &Path) -> Option<World> {
         (_, 3) => "Spectator",
         _ => "Survival",
     };
-    let last_played = match number(field("LastPlayed")) {
-        millis if millis > 0 => UNIX_EPOCH + Duration::from_millis(millis as u64),
-        _ => changed,
-    };
+    let last_played = last_played(number(field("LastPlayed")), changed);
     let icon = path.join("icon.png");
     Some(World {
         name: text(field("LevelName"))
