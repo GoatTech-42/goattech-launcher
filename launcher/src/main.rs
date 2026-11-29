@@ -4463,7 +4463,7 @@ impl Launcher {
             .and_then(|i| i.missing_pin(&self.installed))
             .filter(|pin| self.installing.as_ref().is_none_or(|(tag, _)| tag != pin));
         let (said, fix) = prepare_notice_choice(
-            pin.as_deref(),
+            pin,
             self.prepare_error.clone(),
             self.prepare_fix.clone(),
             |pin| backend::version_gone(&self.version_name(pin)),
