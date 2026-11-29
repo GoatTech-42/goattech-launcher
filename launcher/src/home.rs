@@ -819,6 +819,16 @@ impl Launcher {
     pub(super) fn play_action(&self, ready: bool, subtitle: &str, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let running = self.client.is_some() || self.starting_client.is_some();
+        // The status word is the selected instance's own: only the instance actually started
+        // reads "running" - another selection keeps its "launch" while the global gate below
+        // still blocks a second start (upstream horizon #21074).
+        let active = home_status_active(
+            self.selected_instance().map(|i| i.id.as_str()),
+            self.starting_client
+                .as_ref()
+                .map(|(s, id)| (s.as_str(), id.as_deref())),
+            self.client_run.as_ref().map(|(id, _)| id.as_str()),
+        );
         if self.preparing {
             // Play waits for the steps below it; a download can stop (the next one goes on from
             // there).
@@ -896,7 +906,7 @@ impl Launcher {
                                 c(t.night.on_accent),
                             )))
                             .child(label(
-                                tr(if running { "running" } else { "launch" }).to_string(),
+                                tr(if active { "running" } else { "launch" }).to_string(),
                             )),
                     )
                     .when(!subtitle.is_empty(), |d| {

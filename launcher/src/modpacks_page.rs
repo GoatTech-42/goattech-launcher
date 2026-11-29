@@ -129,7 +129,7 @@ impl Launcher {
             return;
         }
         self.starting_pack = Some(work);
-        self.start_client(tag);
+        self.start_client(tag, pack.map(|i| i.id.clone()));
     }
 
     /// Reads the imported packs, once (the sidebar and the Modpacks tab both show them).

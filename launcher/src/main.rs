@@ -353,8 +353,14 @@ struct Launcher {
     dev_clicks: u8,
     dev_options: bool,
     /// The game is waiting for its session (a token renewal), or a Java instance for its files
-    /// and Java (`start_java`), before it starts.
-    starting_client: Option<String>,
+    /// and Java (`start_java`), before it starts. The string is the version tag on the Horizon
+    /// path and the instance's id on the Java path; the second element is the starting
+    /// instance's id on the Horizon path - the selection when the start fires (Play's pick, or
+    /// the pick when a queued start runs as its preparation ends, matching what `client_run`
+    /// records at spawn). The tag alone cannot name the instance: two instances can share a
+    /// version, and an instance id (a name slug) can equal a tag. Home's status word scopes by
+    /// that id, never by the tag.
+    starting_client: Option<(String, Option<String>)>,
     /// Play was pressed on a version not prepared yet: it starts once this preparation ends well.
     play_when_prepared: Option<String>,
     /// Join a friend: the code typed on the Play page, and the one the game
@@ -1454,7 +1460,7 @@ impl Launcher {
                 }
                 Msg::Session(session) => {
                     self.load_auth_statuses(false);
-                    if let Some(tag) = self.starting_client.take() {
+                    if let Some((tag, _)) = self.starting_client.take() {
                         let mut cmd = backend::client_command(&tag);
                         let (file, offline) = match session {
                             Ok(pass) => pass,
@@ -1786,7 +1792,8 @@ impl Launcher {
                             if let Some(tag) = self.play_when_prepared.take() {
                                 if error.is_none() && backend::is_prepared(&tag) {
                                     self.starting_pack = None;
-                                    self.start_client(tag);
+                                    let starting = self.selected_instance().map(|i| i.id.clone());
+                                    self.start_client(tag, starting);
                                 }
                             }
                             if let (None, Some(started)) = (&error, self.prepare_started.take()) {
@@ -2187,7 +2194,8 @@ impl Launcher {
             return;
         }
         self.starting_pack = None;
-        self.start_client(tag);
+        let starting = self.selected_instance().map(|i| i.id.clone());
+        self.start_client(tag, starting);
     }
 
     /// Starts a Java instance's Minecraft, joining `server` if given: its files and Java first
@@ -2199,7 +2207,7 @@ impl Launcher {
         self.prepare_log.clear();
         self.client_started =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
-        self.starting_client = Some(instance.id.clone());
+        self.starting_client = Some((instance.id.clone(), None));
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let log = |line: String| {
@@ -2239,7 +2247,7 @@ impl Launcher {
 
     /// Starts the game: the session first (a network round trip when the token needs
     /// renewing), then `drain` starts the process when it arrives.
-    fn start_client(&mut self, tag: String) {
+    fn start_client(&mut self, tag: String, starting_instance: Option<String>) {
         self.client_error = None;
         self.crash = None;
         self.prepare_log.clear();
@@ -2249,7 +2257,7 @@ impl Launcher {
         // What the resources lack (built-in packs, panorama, sounds) and the session (a network
         // round trip when the token needs renewing) come first; `drain` starts the game when the
         // session arrives.
-        self.starting_client = Some(tag.clone());
+        self.starting_client = Some((tag.clone(), starting_instance));
         self.play_pressed = Some(Instant::now());
         let tx = self.tx.clone();
         let offline_without_owner = self.settings.dev_offline;
@@ -3279,6 +3287,30 @@ fn play_press(prepared: bool, owner: Option<bool>, busy: bool) -> PlayPress {
 /// the game would open on half-written files.
 fn starts_now(prepared: bool, preparing: bool, running: bool) -> bool {
     play_press(prepared, None, preparing || running) == PlayPress::Play
+}
+
+/// Whether Home's status word belongs to the selected instance: only the instance actually
+/// started reads "running"/"starting"; any other selection keeps its own "launch" while the
+/// global gate (`play_press`'s busy) still blocks a second start, and a Home with no selection
+/// shows "launch" too - the word never belongs to an instance that did not start. `starting`
+/// is `Launcher::starting_client`: the second element names the starting instance on the
+/// Horizon path and decides the match there (the version tag is never compared - two instances
+/// can share it, and an instance id, a name slug, can equal a tag); on the Java path the first
+/// element already is the instance's id.
+fn home_status_active(
+    selected: Option<&str>,
+    starting: Option<(&str, Option<&str>)>,
+    running: Option<&str>,
+) -> bool {
+    let Some(selected) = selected else {
+        return false;
+    };
+    let starting_hit = match starting {
+        Some((_, Some(id))) => id == selected,
+        Some((id, None)) => id == selected,
+        None => false,
+    };
+    starting_hit || running == Some(selected)
 }
 
 /// Whether `tag` can start being deleted now: it is installed, no install is writing it, and it
@@ -7212,6 +7244,46 @@ mod tests {
         assert!(!starts_now(true, true, false), "prepared again under way");
         assert!(!starts_now(false, false, false), "not prepared");
         assert!(!starts_now(true, false, true), "already running");
+    }
+
+    /// Home's status word is the selected instance's own: the instance actually started reads
+    /// running/starting, any other selection keeps "launch" (upstream horizon #21074).
+    #[test]
+    fn home_status_word_belongs_to_the_instance_actually_started() {
+        use super::home_status_active;
+        // Running: the started instance reads it, another selection does not.
+        assert!(home_status_active(Some("a"), None, Some("a")));
+        assert!(!home_status_active(Some("b"), None, Some("a")));
+        // Starting, Java path (the string is the instance's id): same scoping.
+        assert!(home_status_active(Some("a"), Some(("a", None)), None));
+        assert!(!home_status_active(Some("b"), Some(("a", None)), None));
+        // Starting, Horizon path (a version tag): the recorded instance id decides.
+        assert!(home_status_active(
+            Some("a"),
+            Some(("v13", Some("a"))),
+            None
+        ));
+        assert!(!home_status_active(
+            Some("b"),
+            Some(("v13", Some("a"))),
+            None
+        ));
+        // Two instances can share a version tag, and an instance id can equal one: the tag is
+        // never compared.
+        assert!(!home_status_active(
+            Some("v13"),
+            Some(("v13", Some("a"))),
+            None
+        ));
+        assert!(home_status_active(
+            Some("a"),
+            Some(("v13", Some("a"))),
+            None
+        ));
+        assert!(!home_status_active(Some("b"), Some(("v13", None)), None));
+        // Nothing selected or nothing going: no status word.
+        assert!(!home_status_active(None, None, Some("a")));
+        assert!(!home_status_active(Some("a"), None, None));
     }
 
     #[test]
