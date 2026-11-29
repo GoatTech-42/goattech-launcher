@@ -17,6 +17,7 @@
 //! rest goes under `overrides/`, which a launcher copies into the game folder.
 use crate::browser::installed::{Entry, Installed};
 use crate::browser::{FileRef, Kind, SourceId, GAME};
+use crate::untrusted::{read_capped, CappedRead, MAX_SETTINGS};
 use horizon_world::nbt::{self, Limits, Tag};
 use sha2::Digest;
 use std::fs;
@@ -221,10 +222,29 @@ fn walk(home: &Path, dir: &Path, skip: &[&str], out: &mut Vec<(String, PathBuf)>
     }
 }
 
+/// The most a level.dat (gzip) is read as: what its decode already stops at (below).
+const MAX_LEVEL_DAT: u64 = 64 << 20;
+
+/// A file the export rewrites before it goes in, read whole unless it is past `cap`: an imported
+/// instance can bring any file, and one the export cannot read whole and scrub is never shipped
+/// as it is (the export stops, naming it).
+fn read_to_scrub(file: &Path, cap: u64) -> Result<Vec<u8>, String> {
+    match read_capped(file, cap) {
+        Ok(bytes) => Ok(bytes),
+        Err(CappedRead::TooBig) => Err(format!(
+            "{}: too big to export (over {cap} bytes)",
+            file.display()
+        )),
+        Err(CappedRead::NotFound) => Err(format!("{}: not found", file.display())),
+        Err(CappedRead::NotUtf8) => Err(format!("{}: not readable", file.display())),
+        Err(CappedRead::Io(e)) => Err(format!("{}: {e}", file.display())),
+    }
+}
+
 /// options.txt without `lastServer`, the address the player last typed in Direct Connection: the
 /// only server address the game keeps there. Every other byte goes as it is.
 fn shareable_options(file: &Path) -> Result<Vec<u8>, String> {
-    let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let bytes = read_to_scrub(file, MAX_SETTINGS)?;
     Ok(option_lines(&bytes)
         .into_iter()
         .filter(|line| !line.starts_with(b"lastServer:"))
@@ -270,7 +290,7 @@ fn shareable_servers(file: &Path) -> Result<Vec<u8>, String> {
 /// A world's level.dat without the player's UUID (`Data.Player.UUID`, and `Data.singleplayer_uuid`
 /// that 26.3 keeps instead); unreadable, it goes as it is.
 fn shareable_level(file: &Path) -> Result<Vec<u8>, String> {
-    let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let bytes = read_to_scrub(file, MAX_LEVEL_DAT)?;
     let mut raw = Vec::new();
     if flate2::read::GzDecoder::new(&bytes[..])
         .take(64 << 20)

@@ -366,3 +366,54 @@ fn an_unreadable_file_stops_the_export_naming_it_and_leaves_nothing() {
     assert!(e.contains("Dead.zip"), "{e}");
     assert!(!out.exists() && !out.with_extension("part").exists());
 }
+
+/// options.txt past the read cap, and a level.dat past its own: the export stops naming the
+/// file, and never ships either one unscrubbed.
+#[test]
+fn a_file_the_export_scrubs_is_read_capped_and_one_byte_past_stops_the_export() {
+    let dir = scratch("scrub-cap");
+    let options = dir.join("options.txt");
+    let cap = crate::untrusted::MAX_SETTINGS as usize;
+    let mut text = b"fov:0.5\nlastServer:typed.example.net\n".to_vec();
+    text.resize(cap, b'#');
+    put(&options, &text);
+    let scrubbed = shareable_options(&options).unwrap();
+    assert!(!String::from_utf8_lossy(&scrubbed).contains("lastServer"));
+    text.push(b'#');
+    put(&options, &text);
+    let e = shareable_options(&options).unwrap_err();
+    assert!(
+        e.contains("options.txt") && e.contains("too big to export"),
+        "{e}"
+    );
+
+    // A level.dat that is not gzip goes as it is, up to the cap: the read, not the decode, is capped.
+    let level = dir.join("level.dat");
+    let mut bytes = vec![7u8; MAX_LEVEL_DAT as usize];
+    put(&level, &bytes);
+    assert_eq!(
+        shareable_level(&level).unwrap().len(),
+        MAX_LEVEL_DAT as usize
+    );
+    bytes.push(7);
+    put(&level, &bytes);
+    let e = shareable_level(&level).unwrap_err();
+    assert!(
+        e.contains("level.dat") && e.contains("too big to export"),
+        "{e}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_instance_with_an_options_file_past_the_cap_is_not_exported() {
+    let home = home("big-options");
+    let out = home.join("out/Big.zip");
+    let mut text = fs::read(home.join("options.txt")).unwrap();
+    text.resize(crate::untrusted::MAX_SETTINGS as usize + 1, b'#');
+    put(&home.join("options.txt"), &text);
+    let e = export(&home, "Big", Format::Zip, &[], &[], &out).unwrap_err();
+    assert!(e.starts_with("Could not export Big:"), "{e}");
+    assert!(e.contains("options.txt"), "{e}");
+    assert!(!out.exists() && !out.with_extension("part").exists());
+}
