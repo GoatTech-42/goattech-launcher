@@ -66,6 +66,8 @@ jobs:
           HORIZON_LAUNCHER_HOME: ${{ runner.temp }}/imp-launcher-home
           HORIZON_HOME: ${{ runner.temp }}/imp-game-home
         run: |
+          # GitHub runs this under bash -e; every command's status is handled explicitly below.
+          set +e
           set -uo pipefail
           out="$RUNNER_TEMP/import-out"; mkdir -p "$out" "$HOME" "$HORIZON_LAUNCHER_HOME" "$HORIZON_HOME"
           BIN="$GITHUB_WORKSPACE/launcher/target/release/horizon-launcher"
@@ -103,7 +105,8 @@ jobs:
           copyhash > "$out/copy-hash-before.txt"
           { [ -s "$out/copy-hash-before.txt" ] && ! grep -q 'No such file' "$out/copy-hash-before.txt" && [ "$(wc -l < "$out/copy-hash-before.txt")" -ge 5 ]; } || { echo "COPY_HASH_UNUSABLE" | tee -a "$out/verdict.txt"; fail=1; }
           # Importing the same name again must not overwrite or damage the first copy.
-          "$BIN" instance copy-from "Test Pack" --folder "$src" --as "Copied Pack" > "$out/copy-again.txt" 2>&1; echo "copy-again exit $? (informational)" >> "$out/exits.txt"
+          "$BIN" instance copy-from "Test Pack" --folder "$src" --as "Copied Pack" > "$out/copy-again.txt" 2>&1; rc=$?; echo "copy-again exit $rc" >> "$out/exits.txt"
+          if [ "$rc" -ne 0 ] && grep -q 'already an instance' "$out/copy-again.txt"; then echo "SECOND_COPY_REFUSED" | tee -a "$out/verdict.txt"; else echo "SECOND_COPY_NOT_REFUSED_AS_EXPECTED (exit $rc)" | tee -a "$out/verdict.txt"; fail=1; fi
           "$BIN" instance list > "$out/list-after-again.txt" 2>&1 || true
           snap > "$out/source-after-again.txt"
           cmp -s "$out/source-before.txt" "$out/source-after-again.txt" && echo "ORIGINALS_UNCHANGED_AFTER_SECOND_COPY" | tee -a "$out/verdict.txt" || { echo "ORIGINALS_CHANGED_AFTER_SECOND_COPY" | tee -a "$out/verdict.txt"; fail=1; }
