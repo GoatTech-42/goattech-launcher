@@ -115,6 +115,23 @@ jobs:
             echo "frame-intro-seq-$i.png,$(date +%s.%N)" >> "$XDG_PICTURES_DIR/intro-timestamps.txt"
           done
           stop_cage
+          # Phase 1b, the opening wordmark again in a finer burst, on its own fresh home (the
+          # opening animation is on by default). Phase 1's 0.35 s cadence caught only two frames
+          # of the settled wordmark (frames 03 and 04), with the last letter still fainter and
+          # one pixel lower in them. Here the frames follow each other as fast as grim takes
+          # them, so the last letters' arrival and the hold can be read frame by frame. Linux
+          # llvmpipe at the default window size only; timestamps are recorded.
+          export HORIZON_HOME="$RUNNER_TEMP/game-home-splash"
+          export HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/launcher-home-splash"
+          start_cage splash
+          find_sock splash
+          echo "# frame,captured_at_unix" > "$XDG_PICTURES_DIR/splash-timestamps.txt"
+          for i in $(seq -w 1 40); do
+            live "splash-$i"
+            cap "frame-splash-$i.png"
+            echo "frame-splash-$i.png,$(date +%s.%N)" >> "$XDG_PICTURES_DIR/splash-timestamps.txt"
+          done
+          stop_cage
           # Phase 2, a fresh synthetic home that has answered the first-run question through the
           # CLI (everything optional off), with the opening animation off, so each launch opens
           # straight on its page. The Play page goes first: its ping notice shows once.
@@ -212,6 +229,32 @@ jobs:
             stop_cage
           done
           cat "$XDG_PICTURES_DIR/hero-frame-sizes.txt"
+          # Phase 5, the pixel face at more window sizes. The wordmark is Pixelify Sans at
+          # 20 px x ui_scale (home.rs), and the frames at 1920x1080 (21.8 px) lose the opening of
+          # the "c". Same hero home as Phase 4; one frame per size, with the scale and the
+          # wordmark size the launcher's own formula gives (theme.rs ui_scale) next to it. Linux
+          # llvmpipe only: Windows text rendering may differ.
+          for size in 1280x720 1440x810 1600x900 1920x1080 2200x1238 2560x1440; do
+            start_cage "wm-$size"
+            find_sock "wm-$size"
+            sleep 6
+            WAYLAND_DISPLAY="$sock" timeout 20 wlr-randr --output HEADLESS-1 --custom-mode "$size" \
+              > "$XDG_PICTURES_DIR/wm-$size-set-mode.txt" 2>&1 || echo "custom-mode exit $?" >> "$XDG_PICTURES_DIR/wm-$size-set-mode.txt"
+            sleep 8; live "wm-$size"; cap "frame-wm-$size.png"
+            python3 - "$XDG_PICTURES_DIR/frame-wm-$size.png" "$size" >> "$XDG_PICTURES_DIR/wm-frame-sizes.txt" <<'PY'
+          import struct, sys
+          w, h = struct.unpack('>II', open(sys.argv[1], 'rb').read(24)[16:24])
+          want = tuple(int(v) for v in sys.argv[2].split('x'))
+          # theme::ui_scale: 1.0 up to 1028x780, linear to 1.2 at 2560x1440.
+          d = min(want[0] / 1028, want[1] / 780)
+          dmax = min(2560 / 1028, 1440 / 780)
+          scale = min(1.2, max(1.0, 1 + 0.2 * (d - 1) / (dmax - 1)))
+          print(sys.argv[1], w, h, 'SIZE_OK' if (w, h) == want else 'SIZE_MISMATCH_wanted_%dx%d' % want,
+                'scale=%.4f' % scale, 'wordmark_px=%.2f' % (20 * scale))
+          PY
+            stop_cage
+          done
+          cat "$XDG_PICTURES_DIR/wm-frame-sizes.txt"
           echo "capture sequence complete"
           ls -la "$XDG_PICTURES_DIR"
       - name: Evidence manifest
