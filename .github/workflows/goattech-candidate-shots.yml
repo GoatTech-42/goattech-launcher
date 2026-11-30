@@ -1,0 +1,278 @@
+name: GoatTech candidate shots
+
+# Runtime frames of ONE reviewed patch before it is landed, on GitHub-hosted Linux (free on this
+# public repository: no self-hosted runner, no paid service, no cache, no release, no secrets).
+# Two jobs run the same capture: "base" is main as it is, "patched" is main with the reviewed
+# patch applied inside the runner only (nothing is pushed, no branch is made). The patch is
+# checked exactly as goattech-candidate-check does: base sha, patch sha256, a launcher/-only
+# staged-path allowlist and the result tree, all before cargo runs. Third-party actions: only
+# the repo's pinned checkout and upload-artifact.
+# What it shows: how the Home page looks in the real renderer at six window sizes, and a few
+# pages at two sizes, on Linux llvmpipe with a synthetic home (opening animation off, data
+# answers all off, a fake installed version folder, telemetry off, no account, no game launch,
+# no input). What it does not show: Windows text rendering, GPU output, smoothness or input.
+# Frames go to a workflow artifact kept 3 days; the repository is public.
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: 'Full commit sha of main this patch was reviewed against'
+        required: true
+        type: string
+      patch_gz_b64:
+        description: 'The git format-patch --full-index file, gzip then base64, one line'
+        required: true
+        type: string
+      patch_sha256:
+        description: 'sha256 of the decoded patch file'
+        required: true
+        type: string
+      expected_tree:
+        description: 'Reviewed tree sha the patch must produce on the base'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goattech-candidate-shots-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  HORIZON_TELEMETRY_URL: 'off'
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
+
+jobs:
+  shots:
+    name: frames (${{ matrix.variant }})
+    if: github.repository == 'GoatTech-42/goattech-launcher' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, patched]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check the base
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          printf '%s' "$BASE_SHA" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::base_sha must be 40 lowercase hex digits"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$BASE_SHA" || { echo "::error::main moved: HEAD is $(git rev-parse HEAD), reviewed base is $BASE_SHA"; exit 1; }
+      - name: Apply the reviewed patch in this checkout only
+        if: matrix.variant == 'patched'
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          PATCH_GZ_B64: ${{ inputs.patch_gz_b64 }}
+          PATCH_SHA256: ${{ inputs.patch_sha256 }}
+          EXPECTED_TREE: ${{ inputs.expected_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA" || { echo "::error::main moved: HEAD is $(git rev-parse HEAD), reviewed base is $BASE_SHA"; exit 1; }
+          # Windows caps one environment variable near 32 KB (GitHub caps an input at 64 KB).
+          test "${#PATCH_GZ_B64}" -le 30000 || { echo "::error::patch_gz_b64 is over 30000 characters"; exit 1; }
+          patch="$RUNNER_TEMP/candidate.patch"
+          # Decompression is capped at 2 MB; reaching the cap fails.
+          set +o pipefail
+          printf '%s' "$PATCH_GZ_B64" | base64 -d 2>/dev/null | gunzip 2>/dev/null | head -c 2000001 > "$patch"
+          set -o pipefail
+          size="$(wc -c < "$patch")"
+          test "$size" -gt 0 -a "$size" -le 2000000 || { echo "::error::decoded patch size $size is empty or over 2000000"; exit 1; }
+          got="$(sha256sum < "$patch" | cut -d' ' -f1)"
+          test "$got" = "$PATCH_SHA256" || { echo "::error::patch sha256 is $got, reviewed $PATCH_SHA256"; exit 1; }
+          # Refuse renames, copies, mode changes, symlinks, submodules and binary patches outright
+          # (git diff headers start a line; patch content lines never do).
+          if grep -aE '^(rename |copy |similarity index|dissimilarity index|old mode |new mode |Binary files |GIT binary patch)|^(new file mode|deleted file mode) (120000|160000)|^index [0-9a-f.]+ (120000|160000)$' "$patch"; then echo "::error::the patch has a rename, copy, mode, symlink, submodule or binary header"; exit 1; fi
+          git apply --index "$patch"
+          # Before anything of the candidate runs: every staged path, old and new side, is a plain
+          # launcher/ file (NUL-delimited, no renames detected, so a rename shows both paths).
+          git diff --cached --no-renames --raw -z HEAD > "$RUNNER_TEMP/staged.raw"
+          if command -v python3 >/dev/null 2>&1 && python3 -c 'pass' >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" - "$RUNNER_TEMP/staged.raw" <<'PY'
+          import re, sys
+          parts = open(sys.argv[1], 'rb').read().split(b'\0')
+          assert parts.pop() == b'', 'unterminated raw diff'
+          ok = re.compile(r'launcher/[A-Za-z0-9._/-]+')
+          bad = []
+          for meta, path in zip(parts[0::2], parts[1::2]):
+              old_mode, new_mode, _, _, status = meta.decode().lstrip(':').split(' ')
+              path = path.decode('utf-8', 'surrogateescape')
+              segments = path.split('/')
+              fine = ok.fullmatch(path) and '..' not in segments and '' not in segments
+              fine = fine and status in ('A', 'M', 'D')
+              fine = fine and {old_mode, new_mode} <= {'000000', '100644', '100755'}
+              fine = fine and (status != 'M' or old_mode == new_mode)
+              if not fine:
+                  bad.append(repr(path))
+          if len(parts) % 2 or not parts or bad:
+              print('::error::staged paths outside the allowed set: ' + ', '.join(bad or ['(none staged)']))
+              sys.exit(1)
+          print('\n'.join(p.decode() for p in parts[1::2]))
+          PY
+          tree="$(git write-tree)"
+          test "$tree" = "$EXPECTED_TREE" || { echo "::error::result tree is $tree, reviewed $EXPECTED_TREE"; exit 1; }
+          echo "patched tree $tree on base $BASE_SHA"
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustc --version
+          cargo --version
+      - name: GPUI and compositor libraries (the launcher CI apt list plus capture tools)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev cage grim wlr-randr mesa-vulkan-drivers vulkan-tools
+      - name: Build launcher
+        working-directory: launcher
+        run: cargo build --release --locked
+      - name: Run and capture
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg
+          XDG_PICTURES_DIR: ${{ runner.temp }}/captures
+          WLR_BACKENDS: headless
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          HORIZON_LAUNCHER_HOME: ${{ runner.temp }}/launcher-home
+          HORIZON_HOME: ${{ runner.temp }}/game-home
+          HOME: ${{ runner.temp }}/shot-home
+        run: |
+          set -euo pipefail
+          mkdir -p "$XDG_RUNTIME_DIR" "$XDG_PICTURES_DIR" "$HOME" && chmod 700 "$XDG_RUNTIME_DIR"
+          BIN="$GITHUB_WORKSPACE/launcher/target/release/horizon-launcher"
+          start_cage() {
+            setsid cage -- "$BIN" >"$RUNNER_TEMP/cage-$1.log" 2>&1 &
+            cage_pid=$!
+          }
+          find_sock() {
+            sock=""
+            for i in $(seq 1 30); do
+              for cand in "$XDG_RUNTIME_DIR"/wayland-*; do
+                [ -S "$cand" ] && { sock=$(basename "$cand"); break; }
+              done
+              [ -n "$sock" ] && break
+              sleep 1
+            done
+            [ -n "$sock" ] || { echo "FAIL: compositor socket never appeared ($1)"; exit 1; }
+          }
+          stop_cage() {
+            kill -TERM -- -"$cage_pid" 2>/dev/null || kill "$cage_pid" 2>/dev/null || true
+            for i in 1 2 3 4 5; do kill -0 "$cage_pid" 2>/dev/null || break; sleep 1; done
+            kill -KILL -- -"$cage_pid" 2>/dev/null || true
+          }
+          live() { kill -0 "$cage_pid" 2>/dev/null || { echo "FAIL: launcher died ($1)"; exit 1; }; }
+          cap() {
+            WAYLAND_DISPLAY="$sock" timeout 20 grim "$XDG_PICTURES_DIR/$1" || { echo "FAIL: grim $1"; exit 1; }
+            [ -s "$XDG_PICTURES_DIR/$1" ] || { echo "FAIL: empty frame $1"; exit 1; }
+          }
+          cleanup() {
+            stop_cage
+            cp "$RUNNER_TEMP"/cage-*.log "$XDG_PICTURES_DIR/" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          set_setting() {
+            python3 - "$HORIZON_LAUNCHER_HOME/settings.json" "$1" "$2" <<'PY'
+          import json, sys
+          path, key, raw = sys.argv[1:4]
+          try:
+              with open(path) as f:
+                  data = json.load(f)
+          except FileNotFoundError:
+              data = {}
+          data[key] = json.loads(raw)
+          with open(path, "w") as f:
+              json.dump(data, f, indent=2)
+          PY
+          }
+          export HORIZON_HOME="$RUNNER_TEMP/game-home-home"
+          export HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/launcher-home-home"
+          timeout 60 "$BIN" data deny all > "$XDG_PICTURES_DIR/data-deny-all.txt" 2>&1 \
+            || { echo "FAIL: data deny all"; exit 1; }
+          timeout 60 "$BIN" settings opening-animation off > "$XDG_PICTURES_DIR/settings-opening-off.txt" 2>&1 \
+            || { echo "FAIL: opening-animation off"; exit 1; }
+          fake="$HORIZON_LAUNCHER_HOME/versions/v0.0.1"
+          mkdir -p "$fake/.local/horizon-client/26.3/assets/minecraft"
+          : > "$fake/.installed"
+          : > "$fake/.local/horizon-client/26.3/horizon-resources.json"
+          # An empty sounds.json: without it the version reads as prepared-but-silent
+          # (backend.rs has_sounds), which restyles the Prepare button on that page.
+          echo '{}' > "$fake/.local/horizon-client/26.3/assets/minecraft/sounds.json"
+          set_setting owner_notice_seen true
+          set_setting selected '"v0.0.1"'
+          cp "$HORIZON_LAUNCHER_HOME/settings.json" "$XDG_PICTURES_DIR/settings-home.json"
+          # Home at six window sizes (the UI scale is 1.0 up to 1028x780 and 1.2 at 2560x1440,
+          # theme.rs). The window is resized through the compositor once the launcher is up.
+          for size in 1280x720 1440x810 1600x900 1920x1080 2200x1238 2560x1440; do
+            start_cage "home-$size"
+            find_sock "home-$size"
+            sleep 6
+            WAYLAND_DISPLAY="$sock" timeout 20 wlr-randr --output HEADLESS-1 --custom-mode "$size" \
+              > "$XDG_PICTURES_DIR/home-$size-set-mode.txt" 2>&1 || echo "custom-mode exit $?" >> "$XDG_PICTURES_DIR/home-$size-set-mode.txt"
+            sleep 8; live "home-$size"; cap "frame-home-$size.png"
+            python3 - "$XDG_PICTURES_DIR/frame-home-$size.png" "$size" >> "$XDG_PICTURES_DIR/home-frame-sizes.txt" <<'PY'
+          import struct, sys
+          w, h = struct.unpack('>II', open(sys.argv[1], 'rb').read(24)[16:24])
+          want = tuple(int(v) for v in sys.argv[2].split('x'))
+          print(sys.argv[1], w, h, 'SIZE_OK' if (w, h) == want else 'SIZE_MISMATCH_wanted_%dx%d' % want)
+          PY
+            stop_cage
+          done
+          cat "$XDG_PICTURES_DIR/home-frame-sizes.txt"
+          # A few pages at the smallest and the largest size (small labels, titles, buttons).
+          for size in 1280x720 2560x1440; do
+            for page in instances mods settings specimen notes; do
+              export HORIZON_LAUNCHER_PAGE="$page"
+              start_cage "page-$page-$size"
+              find_sock "page-$page-$size"
+              sleep 6
+              WAYLAND_DISPLAY="$sock" timeout 20 wlr-randr --output HEADLESS-1 --custom-mode "$size" \
+                > "$XDG_PICTURES_DIR/page-$page-$size-set-mode.txt" 2>&1 || echo "custom-mode exit $?" >> "$XDG_PICTURES_DIR/page-$page-$size-set-mode.txt"
+              sleep 6; live "page-$page-$size"; cap "frame-page-$page-$size.png"
+              python3 - "$XDG_PICTURES_DIR/frame-page-$page-$size.png" "$size" >> "$XDG_PICTURES_DIR/page-frame-sizes.txt" <<'PY'
+          import struct, sys
+          w, h = struct.unpack('>II', open(sys.argv[1], 'rb').read(24)[16:24])
+          want = tuple(int(v) for v in sys.argv[2].split('x'))
+          print(sys.argv[1], w, h, 'SIZE_OK' if (w, h) == want else 'SIZE_MISMATCH_wanted_%dx%d' % want)
+          PY
+              stop_cage
+            done
+          done
+          unset HORIZON_LAUNCHER_PAGE
+          cat "$XDG_PICTURES_DIR/page-frame-sizes.txt"
+          echo "capture sequence complete"
+          ls -la "$XDG_PICTURES_DIR"
+      - name: Evidence manifest
+        if: always()
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          PATCH_SHA256: ${{ inputs.patch_sha256 }}
+          EXPECTED_TREE: ${{ inputs.expected_tree }}
+        run: |
+          mkdir -p "${{ runner.temp }}/captures"
+          {
+            echo "variant=${{ matrix.variant }}"
+            echo "base_sha=$BASE_SHA"
+            echo "git_head=$(git rev-parse HEAD)"
+            echo "patch_sha256=$PATCH_SHA256 (applied only when variant is patched)"
+            echo "expected_tree=$EXPECTED_TREE"
+            echo "workflow_sha=${{ github.workflow_sha }}"
+            echo "run_id=${{ github.run_id }}"
+            echo "run_attempt=${{ github.run_attempt }}"
+            [ -f launcher/target/release/horizon-launcher ] && echo "binary_sha256=$(sha256sum launcher/target/release/horizon-launcher | awk '{print $1}')"
+            rustc --version
+            cargo --version
+            dpkg -l cage grim wlr-randr mesa-vulkan-drivers 2>/dev/null | grep '^ii' || true
+            vulkaninfo --summary 2>/dev/null | grep -i -m2 "deviceName\|driverName" || true
+          } | tee "${{ runner.temp }}/captures/manifest.txt"
+      - name: Upload frames
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goattech-candidate-shots-${{ matrix.variant }}
+          path: ${{ runner.temp }}/captures/
+          retention-days: 3
+          if-no-files-found: error
