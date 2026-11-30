@@ -8,7 +8,8 @@ name: GoatTech candidate shots
 # staged-path allowlist and the result tree, all before cargo runs. Third-party actions: only
 # the repo's pinned checkout and upload-artifact.
 # What it shows: how the Home page looks in the real renderer at six window sizes, and a few
-# pages at two sizes, on Linux llvmpipe with a synthetic home (opening animation off, data
+# pages at two sizes, plus three preview routes at six sizes (the owner sheet with a made-up
+# code, Home preparing, the data collection dialog), on Linux llvmpipe with a synthetic home (opening animation off, data
 # answers all off, a fake installed version folder, telemetry off, no account, no game launch,
 # no input). What it does not show: Windows text rendering, GPU output, smoothness or input.
 # Frames go to a workflow artifact kept 3 days; the repository is public.
@@ -243,6 +244,49 @@ jobs:
           done
           unset HORIZON_LAUNCHER_PAGE
           cat "$XDG_PICTURES_DIR/page-frame-sizes.txt"
+          # Frame routes for the pixel-face sites the pages above do not reach, at six window sizes
+          # each: the owner gate's sheet with a made-up code (HORIZON_LAUNCHER_PAGE=sign-in: the
+          # "open link" button and the code in a heading), Home while Play is preparing
+          # (getting-ready: the "preparing" Play label) and, on a second synthetic home that has
+          # not answered the data question, the data collection dialog (a heading). Nothing is
+          # clicked, nothing is sent; the made-up code and the preparing state are the launcher's
+          # own preview switches.
+          shot_sizes() {
+            # $1 = frame name prefix; the launcher is already running behind $sock
+            local size
+            for size in 1280x720 1440x810 1600x900 1920x1080 2200x1238 2560x1440; do
+              WAYLAND_DISPLAY="$sock" timeout 20 wlr-randr --output HEADLESS-1 --custom-mode "$size" \
+                > "$XDG_PICTURES_DIR/$1-$size-set-mode.txt" 2>&1 || echo "custom-mode exit $?" >> "$XDG_PICTURES_DIR/$1-$size-set-mode.txt"
+              sleep 4; live "$1-$size"; cap "frame-$1-$size.png"
+              python3 - "$XDG_PICTURES_DIR/frame-$1-$size.png" "$size" >> "$XDG_PICTURES_DIR/route-frame-sizes.txt" <<'PY'
+          import struct, sys
+          w, h = struct.unpack('>II', open(sys.argv[1], 'rb').read(24)[16:24])
+          want = tuple(int(v) for v in sys.argv[2].split('x'))
+          print(sys.argv[1], w, h, 'SIZE_OK' if (w, h) == want else 'SIZE_MISMATCH_wanted_%dx%d' % want)
+          PY
+            done
+          }
+          for page in sign-in getting-ready; do
+            export HORIZON_LAUNCHER_PAGE="$page"
+            start_cage "route-$page"
+            find_sock "route-$page"
+            sleep 8
+            shot_sizes "route-$page"
+            stop_cage
+          done
+          unset HORIZON_LAUNCHER_PAGE
+          export HORIZON_HOME="$RUNNER_TEMP/game-home-data"
+          export HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/launcher-home-data"
+          timeout 60 "$BIN" settings opening-animation off > "$XDG_PICTURES_DIR/data-opening-off.txt" 2>&1 \
+            || { echo "FAIL: opening-animation off (data)"; exit 1; }
+          set_setting owner_notice_seen true
+          cp "$HORIZON_LAUNCHER_HOME/settings.json" "$XDG_PICTURES_DIR/settings-data.json"
+          start_cage route-data
+          find_sock route-data
+          sleep 8
+          shot_sizes route-data
+          stop_cage
+          cat "$XDG_PICTURES_DIR/route-frame-sizes.txt"
           echo "capture sequence complete"
           ls -la "$XDG_PICTURES_DIR"
       - name: Evidence manifest
