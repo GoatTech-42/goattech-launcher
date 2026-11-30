@@ -171,6 +171,47 @@ jobs:
             stop_cage
           done
           unset HORIZON_LAUNCHER_PAGE
+          # Phase 4, the split Play control and its chevron at three window sizes (the UI scale
+          # is 1.0 up to 1028x780 and 1.2 at 2560x1440, theme.rs). A fresh home has no version,
+          # so Play shows "choose a version" and no split control. This home gets a fake
+          # installed version folder (the ".installed" mark and the resources manifest, no game
+          # files), selected in settings.json, so Home opens on its Play control. Nothing in it
+          # can launch a game. The window size is set through the compositor after the launcher
+          # is up (wlr-randr custom mode on the headless output); the result is recorded either
+          # way, and each frame's pixel size is written next to it.
+          export HORIZON_HOME="$RUNNER_TEMP/game-home-hero"
+          export HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/launcher-home-hero"
+          timeout 60 "$BIN" data deny all > "$XDG_PICTURES_DIR/hero-data-deny-all.txt" 2>&1 \
+            || { echo "FAIL: data deny all (hero)"; exit 1; }
+          timeout 60 "$BIN" settings opening-animation off > "$XDG_PICTURES_DIR/hero-opening-off.txt" 2>&1 \
+            || { echo "FAIL: opening-animation off (hero)"; exit 1; }
+          fake="$HORIZON_LAUNCHER_HOME/versions/v0.0.1"
+          mkdir -p "$fake/.local/horizon-client/26.3/assets/minecraft"
+          : > "$fake/.installed"
+          : > "$fake/.local/horizon-client/26.3/horizon-resources.json"
+          # An empty sounds.json: without it the version reads as prepared-but-silent
+          # (backend.rs has_sounds), which restyles the Prepare button on that page.
+          echo '{}' > "$fake/.local/horizon-client/26.3/assets/minecraft/sounds.json"
+          set_setting owner_notice_seen true
+          set_setting selected '"v0.0.1"'
+          cp "$HORIZON_LAUNCHER_HOME/settings.json" "$XDG_PICTURES_DIR/settings-hero.json"
+          for size in 1280x720 1920x1080 2560x1440; do
+            start_cage "hero-$size"
+            find_sock "hero-$size"
+            sleep 6
+            WAYLAND_DISPLAY="$sock" timeout 20 wlr-randr --output HEADLESS-1 --custom-mode "$size" \
+              > "$XDG_PICTURES_DIR/hero-$size-set-mode.txt" 2>&1 || echo "custom-mode exit $?" >> "$XDG_PICTURES_DIR/hero-$size-set-mode.txt"
+            sleep 8; live "hero-$size"; cap "frame-hero-$size.png"
+            WAYLAND_DISPLAY="$sock" timeout 20 wlr-randr > "$XDG_PICTURES_DIR/hero-$size-wlr-randr.txt" 2>&1 || true
+            python3 - "$XDG_PICTURES_DIR/frame-hero-$size.png" "$size" >> "$XDG_PICTURES_DIR/hero-frame-sizes.txt" <<'PY'
+          import struct, sys
+          w, h = struct.unpack('>II', open(sys.argv[1], 'rb').read(24)[16:24])
+          want = tuple(int(v) for v in sys.argv[2].split('x'))
+          print(sys.argv[1], w, h, 'SIZE_OK' if (w, h) == want else 'SIZE_MISMATCH_wanted_%dx%d' % want)
+          PY
+            stop_cage
+          done
+          cat "$XDG_PICTURES_DIR/hero-frame-sizes.txt"
           echo "capture sequence complete"
           ls -la "$XDG_PICTURES_DIR"
       - name: Evidence manifest
