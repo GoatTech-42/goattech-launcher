@@ -372,7 +372,7 @@ pub fn action(id: impl Into<SharedString>, kind: Action, t: &Theme) -> Stateful<
             .h(px(theme::play()))
             .px(px(28.))
             .font_family(theme::PIXEL)
-            .text_size(px(theme::step_px(night::TITLE)))
+            .text_size(px(theme::pixel_px(theme::step_px(night::TITLE))))
             .font_weight(FontWeight::BOLD)
             .text_color(c(n.on_accent))
             .child(fill(cut(

@@ -2623,7 +2623,15 @@ fn text(step: theme::Step) -> Div {
     let d = if step.mono {
         d.font_family(theme::MONO)
     } else if step.px >= theme::HEADING.px {
-        d.font_family(theme::PIXEL)
+        // Only the heading step snaps its glyphs (20 to 24 px in a 26 px line box set above from
+        // the unsnapped size). TITLE (28, 29 px box) and DISPLAY (44, 46 px box) would grow
+        // past their boxes, so they keep their scaled size.
+        let d = d.font_family(theme::PIXEL);
+        if step.px == theme::HEADING.px {
+            d.text_size(px(theme::pixel_px(theme::step_px(step))))
+        } else {
+            d
+        }
     } else {
         d
     };

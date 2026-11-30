@@ -404,6 +404,29 @@ mod scale_tests {
         }
     }
 
+    /// The heading step and the main button's label keep their boxes: the heading's line
+    /// box comes from the unsnapped size (text() sets it first), and the label sits in a fixed
+    /// 56 px (at scale 1) button, so a 24 px face with gpui's default 1.618 line height
+    /// (38.8 px) still fits at every scale.
+    #[test]
+    fn snapped_heading_and_main_label_fit_their_boxes() {
+        // TITLE (28 px, line 1.05) and DISPLAY (44 px, line 1.05) are why only HEADING snaps:
+        // their snapped glyphs (32, 48) would exceed their line boxes (29, 46).
+        assert!(pixel_px(28.) > (28. * 1.05_f32).round());
+        assert!(pixel_px(44.) > (44. * 1.05_f32).round());
+        for k in [1.0_f32, 1.009, 1.036, 1.091, 1.139, 1.2] {
+            let label = pixel_px(20. * k);
+            assert!(
+                label * gpui_line() <= 56. * k,
+                "{k}: main label line inside the button"
+            );
+            assert!(
+                label <= (20. * k * 1.3).round(),
+                "{k}: heading glyphs fit their line box"
+            );
+        }
+    }
+
     /// The hero Play button's content (label line, the 3 px gap, the 18 px detail line) fits
     /// the button at every scale because the label's line box comes from the unsnapped size,
     /// and the snapped glyphs fit inside that box.
@@ -423,10 +446,13 @@ mod scale_tests {
     }
 
     /// The snap is by site class, not by scaled size: only the dashboard wordmark, the Home
-    /// name, the page title and Home's Play label go through pixel_px (source pins; they prove the call is there,
-    /// not behaviour). Every other pixel-face label keeps its scaled size exactly.
+    /// name, the page title, Home's Play label, the main button's default label (Action::Main)
+    /// and the heading step (HEADING only, not TITLE or DISPLAY) of main.rs `text()` go through
+    /// pixel_px (source pins; they
+    /// prove the call is there, not behaviour). Every other pixel-face label keeps its scaled
+    /// size exactly.
     #[test]
-    fn pixel_face_snap_is_applied_to_the_wordmark_home_name_page_title_and_play_label_only() {
+    fn pixel_face_snap_is_applied_to_the_listed_sites_only() {
         let home = include_str!("home.rs");
         assert!(home.contains("theme::pixel_px(theme::chrome(26.))"));
         assert!(home.contains("theme::pixel_px(theme::chrome(20.))"));
@@ -443,7 +469,12 @@ mod scale_tests {
             3
         );
         assert_eq!(include_str!("blocks.rs").matches("pixel_px").count(), 0);
-        assert_eq!(include_str!("shell.rs").matches("pixel_px").count(), 0);
+        assert_eq!(include_str!("shell.rs").matches("pixel_px").count(), 1);
+        assert!(include_str!("shell.rs")
+            .contains(".text_size(px(theme::pixel_px(theme::step_px(night::TITLE))))"));
+        assert!(include_str!("main.rs")
+            .contains(".text_size(px(theme::pixel_px(theme::step_px(step))))"));
+        assert!(include_str!("main.rs").contains("if step.px == theme::HEADING.px {"));
     }
 
     /// f32-exact 1.0 at and below 1028x780: every window the capture harness can reach is
