@@ -18,8 +18,16 @@ pub const MONO: &str = tokens::MONO;
 /// bundled and registered in `main`.
 pub const PIXEL: &str = tokens::PIXEL;
 
-/// The size the pixel face is drawn at for the three large pixel-face sites (the dashboard
-/// wordmark, the Home name and the page title), for a layout size of 20 px or more: the nearest
+/// The line height gpui gives text that sets none: the golden ratio, 1.618034, times its font
+/// size (`phi()` in gpui's geometry; Home's Play label sets no line height, and its button's height has only about
+/// 2.6 px to spare, p166). A site that snaps the font size with [`pixel_px`] passes this times
+/// its UNSNAPPED size as its line height, so the box does not grow with the glyphs.
+pub fn gpui_line() -> f32 {
+    (1. + 5_f32.sqrt()) / 2.
+}
+
+/// The size the pixel face is drawn at for the large pixel-face sites (the dashboard
+/// wordmark, the Home name, the page title and Home's Play label), for a layout size of 20 px or more: the nearest
 /// multiple of 8 px, a tie going up (20 draws at 24). Pixelify Sans is built on a grid of about 1/8 em
 /// (its stems measure 0.126 em), so only multiples of 8 px put its stems and 1 px gaps on whole
 /// device pixels; at 21.8 px the "e" of "tech" closed up (run 46385216356). Sizes under 20 px
@@ -396,16 +404,44 @@ mod scale_tests {
         }
     }
 
+    /// The hero Play button's content (label line, the 3 px gap, the 18 px detail line) fits
+    /// the button at every scale because the label's line box comes from the unsnapped size,
+    /// and the snapped glyphs fit inside that box.
+    #[test]
+    fn play_label_snap_keeps_the_button_content_inside_its_height() {
+        for k in [1.0_f32, 1.009, 1.036, 1.091, 1.139, 1.2] {
+            let line = 20. * k * gpui_line();
+            assert!(pixel_px(20. * k) <= line, "{k}: glyph box inside its line");
+            assert!(
+                line + 3. + 18. * k <= 56. * k,
+                "{k}: content inside the button"
+            );
+        }
+        // The size that would have been the line box had the font size set it (why the fix
+        // sets the line height): at 1.0 it overflows by about 3 px.
+        assert!(pixel_px(20.) * gpui_line() + 3. + 18. > 56.);
+    }
+
     /// The snap is by site class, not by scaled size: only the dashboard wordmark, the Home
-    /// name and the page title go through pixel_px (source pins; they prove the call is there,
+    /// name, the page title and Home's Play label go through pixel_px (source pins; they prove the call is there,
     /// not behaviour). Every other pixel-face label keeps its scaled size exactly.
     #[test]
-    fn pixel_face_snap_is_applied_to_the_wordmark_home_name_and_page_title_only() {
+    fn pixel_face_snap_is_applied_to_the_wordmark_home_name_page_title_and_play_label_only() {
         let home = include_str!("home.rs");
         assert!(home.contains("theme::pixel_px(theme::chrome(26.))"));
         assert!(home.contains("theme::pixel_px(theme::chrome(20.))"));
         assert!(include_str!("main.rs")
             .contains(".text_size(px(theme::pixel_px(theme::page_title())))"));
+        // Home's three Play buttons (busy, first pick, hero) snap the label and keep its line box.
+        assert_eq!(
+            home.matches("theme::pixel_px(theme::chrome(20.))").count(),
+            4
+        );
+        assert_eq!(
+            home.matches(".line_height(px(theme::chrome(20.) * theme::gpui_line()))")
+                .count(),
+            3
+        );
         assert_eq!(include_str!("blocks.rs").matches("pixel_px").count(), 0);
         assert_eq!(include_str!("shell.rs").matches("pixel_px").count(), 0);
     }

@@ -850,7 +850,8 @@ impl Launcher {
                 .gap(px(10.))
                 .child(
                     action("play", Action::Main, &t)
-                        .text_size(px(theme::chrome(20.)))
+                        .text_size(px(theme::pixel_px(theme::chrome(20.))))
+                        .line_height(px(theme::chrome(20.) * theme::gpui_line()))
                         .min_w(px(260.))
                         .cursor_default()
                         .child(label(busy)),
@@ -874,7 +875,8 @@ impl Launcher {
         ) {
             return div().flex().child(
                 action("play", Action::Main, &t)
-                    .text_size(px(theme::chrome(20.)))
+                    .text_size(px(theme::pixel_px(theme::chrome(20.))))
+                    .line_height(px(theme::chrome(20.) * theme::gpui_line()))
                     .min_w(px(320.))
                     .child(label(tr("new instance").to_string()))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -887,7 +889,8 @@ impl Launcher {
         let live = !matches!(press, PlayPress::Nothing);
         // The concept's Play wears the instance's facts as a small second line.
         let mut play = action("play", Action::Main, &t)
-            .text_size(px(theme::chrome(20.)))
+            .text_size(px(theme::pixel_px(theme::chrome(20.))))
+            .line_height(px(theme::chrome(20.) * theme::gpui_line()))
             .min_w(px(320.))
             .child(
                 div()
