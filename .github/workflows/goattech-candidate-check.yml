@@ -1,0 +1,126 @@
+name: GoatTech candidate check
+
+# Source qualification of one reviewed patch before it is landed. The patch is applied only inside
+# this runner's checkout of main (nothing is pushed, no branch is made) and its result tree must
+# equal the reviewed tree. Never a release, package or deployment, and it uses no secrets. Third-party actions are not used
+# (the toolchain comes from rustup, as in the package candidate workflow); checkout is the repo's pinned sha.
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: 'Full commit sha of main this patch was reviewed against'
+        required: true
+        type: string
+      patch_gz_b64:
+        description: 'The git format-patch --full-index file, gzip then base64, one line'
+        required: true
+        type: string
+      patch_sha256:
+        description: 'sha256 of the decoded patch file'
+        required: true
+        type: string
+      expected_tree:
+        description: 'Reviewed tree sha the patch must produce on the base'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goattech-candidate-check-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  HORIZON_TELEMETRY_URL: 'off'
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  candidate:
+    if: github.repository == 'GoatTech-42/goattech-launcher' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Keep line endings as committed
+        shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Apply the reviewed patch in this checkout only
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          PATCH_GZ_B64: ${{ inputs.patch_gz_b64 }}
+          PATCH_SHA256: ${{ inputs.patch_sha256 }}
+          EXPECTED_TREE: ${{ inputs.expected_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA" || { echo "::error::main moved: HEAD is $(git rev-parse HEAD), reviewed base is $BASE_SHA"; exit 1; }
+          # Windows caps one environment variable near 32 KB (GitHub caps an input at 64 KB).
+          test "${#PATCH_GZ_B64}" -le 30000 || { echo "::error::patch_gz_b64 is over 30000 characters"; exit 1; }
+          patch="$RUNNER_TEMP/candidate.patch"
+          # Decompression is capped at 2 MB; reaching the cap fails.
+          set +o pipefail
+          printf '%s' "$PATCH_GZ_B64" | base64 -d 2>/dev/null | gunzip 2>/dev/null | head -c 2000001 > "$patch"
+          set -o pipefail
+          size="$(wc -c < "$patch")"
+          test "$size" -gt 0 -a "$size" -le 2000000 || { echo "::error::decoded patch size $size is empty or over 2000000"; exit 1; }
+          got="$(sha256sum "$patch" | cut -d' ' -f1)"
+          test "$got" = "$PATCH_SHA256" || { echo "::error::patch sha256 is $got, reviewed $PATCH_SHA256"; exit 1; }
+          # Refuse renames, copies, mode changes, symlinks, submodules and binary patches outright
+          # (git diff headers start a line; patch content lines never do).
+          if grep -aE '^(rename |copy |similarity index|dissimilarity index|old mode |new mode |Binary files |GIT binary patch)|^(new file mode|deleted file mode) (120000|160000)|^index [0-9a-f.]+ (120000|160000)$' "$patch"; then echo "::error::the patch has a rename, copy, mode, symlink, submodule or binary header"; exit 1; fi
+          git apply --index "$patch"
+          # Before anything of the candidate runs: every staged path, old and new side, is a plain
+          # launcher/ file (NUL-delimited, no renames detected, so a rename shows both paths).
+          git diff --cached --no-renames --raw -z HEAD > "$RUNNER_TEMP/staged.raw"
+          if command -v python3 >/dev/null 2>&1 && python3 -c 'pass' >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" - "$RUNNER_TEMP/staged.raw" <<'PY'
+          import re, sys
+          parts = open(sys.argv[1], 'rb').read().split(b'\0')
+          assert parts.pop() == b'', 'unterminated raw diff'
+          ok = re.compile(r'launcher/[A-Za-z0-9._/-]+')
+          bad = []
+          for meta, path in zip(parts[0::2], parts[1::2]):
+              old_mode, new_mode, _, _, status = meta.decode().lstrip(':').split(' ')
+              path = path.decode('utf-8', 'surrogateescape')
+              segments = path.split('/')
+              fine = ok.fullmatch(path) and '..' not in segments and '' not in segments
+              fine = fine and status in ('A', 'M', 'D')
+              fine = fine and {old_mode, new_mode} <= {'000000', '100644', '100755'}
+              fine = fine and (status != 'M' or old_mode == new_mode)
+              if not fine:
+                  bad.append(repr(path))
+          if len(parts) % 2 or not parts or bad:
+              print('::error::staged paths outside the allowed set: ' + ', '.join(bad or ['(none staged)']))
+              sys.exit(1)
+          print('\n'.join(p.decode() for p in parts[1::2]))
+          PY
+          tree="$(git write-tree)"
+          test "$tree" = "$EXPECTED_TREE" || { echo "::error::result tree is $tree, reviewed $EXPECTED_TREE"; exit 1; }
+          echo "patched tree $tree on base $BASE_SHA"
+      # Latest stable on purpose, like goattech-checks (which uses the floating stable too): the
+      # candidate is qualified the way main is. The version used is printed so a result names it.
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustc --version
+          cargo --version
+      - name: Linux native build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev
+      - run: cargo fmt --check
+        working-directory: launcher
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: launcher
+      - run: cargo test --locked --lib --bins --tests
+        working-directory: launcher
