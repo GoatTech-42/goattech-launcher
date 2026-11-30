@@ -166,7 +166,7 @@ impl Launcher {
             .child(
                 shell::text(night::DISPLAY, c(n.ink))
                     .font_family(theme::PIXEL)
-                    .text_size(px(theme::chrome(26.)))
+                    .text_size(px(theme::pixel_px(theme::chrome(26.))))
                     .line_height(px(theme::chrome(30.)))
                     .child(name.clone()),
             )
@@ -478,7 +478,7 @@ impl Launcher {
                     .child(
                         shell::text(night::TITLE, c(n.ink))
                             .font_family(theme::PIXEL)
-                            .text_size(px(theme::chrome(20.)))
+                            .text_size(px(theme::pixel_px(theme::chrome(20.))))
                             .line_height(px(theme::chrome(25.)))
                             .child("goattech"),
                     )

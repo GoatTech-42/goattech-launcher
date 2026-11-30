@@ -3520,6 +3520,7 @@ fn page_header(title: &str, description: &str, t: &Theme) -> Div {
         .gap(px(10.))
         .child(
             blocks::pixel(theme::page_title(), FontWeight::SEMIBOLD)
+                .text_size(px(theme::pixel_px(theme::page_title())))
                 .text_color(t.ink)
                 .child(tr(title).to_string()),
         )

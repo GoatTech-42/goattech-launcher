@@ -18,6 +18,23 @@ pub const MONO: &str = tokens::MONO;
 /// bundled and registered in `main`.
 pub const PIXEL: &str = tokens::PIXEL;
 
+/// The size the pixel face is drawn at for the three large pixel-face sites (the dashboard
+/// wordmark, the Home name and the page title), for a layout size of 20 px or more: the nearest
+/// multiple of 8 px, a tie going up (20 draws at 24). Pixelify Sans is built on a grid of about 1/8 em
+/// (its stems measure 0.126 em), so only multiples of 8 px put its stems and 1 px gaps on whole
+/// device pixels; at 21.8 px the "e" of "tech" closed up (run 46385216356). Sizes under 20 px
+/// are returned unchanged. Other pixel-face labels do not call this at all, so at every window
+/// size they keep exactly their scaled size (snapping them would resize every caption, a design
+/// decision, not a glyph fix). Only the font size snaps: line heights and boxes keep
+/// their scaled sizes, and the splash lettering (another face) is untouched.
+pub fn pixel_px(size: f32) -> f32 {
+    if size < 20. {
+        size
+    } else {
+        (size / 8. + 0.5).floor() * 8.
+    }
+}
+
 pub use tokens::{BLOCK_BEVEL as BEVEL, BLOCK_LIP as LIP};
 /// Shapes and controls, shared with the game's menus and the website.
 pub use tokens::{CONTROL_LARGE, DISABLED, FIELD, PRESSED, RISE, ROW, SEGMENT};
@@ -348,6 +365,49 @@ mod scale_tests {
             let got = ui_scale(w, h);
             assert!((got - want).abs() < 1e-4, "{w}x{h}: got {got}, want {want}");
         }
+    }
+
+    /// The pixel face snaps to multiples of 8 px from 20 px up, a tie going up, and leaves the
+    /// 12 to 19 px labels alone. The six window sizes of run 46385216356 give the dashboard
+    /// wordmark 20.00, 20.18, 20.73, 21.82, 22.78 and 24.00 px: all draw at 24.
+    #[test]
+    fn pixel_face_sizes_snap_to_multiples_of_eight_from_twenty() {
+        for small in [12., 12.5, 13., 14., 14.4, 15., 16., 16.8, 18., 19., 19.99] {
+            assert_eq!(pixel_px(small), small, "{small} stays");
+        }
+        for wordmark in [20., 20.18, 20.73, 21.82, 22.78, 24.] {
+            assert_eq!(pixel_px(wordmark), 24., "{wordmark} draws at 24");
+        }
+        assert_eq!(pixel_px(20.), 24., "20 is a tie (2.5 units) and goes up");
+        assert_eq!(pixel_px(27.99), 24.);
+        assert_eq!(pixel_px(28.), 32., "28 is a tie and goes up");
+        assert_eq!(pixel_px(26.), 24.);
+        assert_eq!(pixel_px(36.), 40., "36 is a tie and goes up");
+        assert_eq!(pixel_px(43.2), 40.);
+        // Idempotent and never decreasing in the size.
+        let mut last = 0.;
+        let mut size = 8.;
+        while size < 80. {
+            let snapped = pixel_px(size);
+            assert_eq!(pixel_px(snapped), snapped);
+            assert!(snapped >= last, "{size}");
+            last = snapped;
+            size += 0.1;
+        }
+    }
+
+    /// The snap is by site class, not by scaled size: only the dashboard wordmark, the Home
+    /// name and the page title go through pixel_px (source pins; they prove the call is there,
+    /// not behaviour). Every other pixel-face label keeps its scaled size exactly.
+    #[test]
+    fn pixel_face_snap_is_applied_to_the_wordmark_home_name_and_page_title_only() {
+        let home = include_str!("home.rs");
+        assert!(home.contains("theme::pixel_px(theme::chrome(26.))"));
+        assert!(home.contains("theme::pixel_px(theme::chrome(20.))"));
+        assert!(include_str!("main.rs")
+            .contains(".text_size(px(theme::pixel_px(theme::page_title())))"));
+        assert_eq!(include_str!("blocks.rs").matches("pixel_px").count(), 0);
+        assert_eq!(include_str!("shell.rs").matches("pixel_px").count(), 0);
     }
 
     /// f32-exact 1.0 at and below 1028x780: every window the capture harness can reach is
