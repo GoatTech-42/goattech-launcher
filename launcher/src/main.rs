@@ -1805,10 +1805,23 @@ impl Launcher {
                             self.preparing = false;
                             // Play pressed before the version was prepared plays now.
                             if let Some(tag) = self.play_when_prepared.take() {
-                                if error.is_none() && backend::is_prepared(&tag) {
+                                let running =
+                                    self.client.is_some() || self.starting_client.is_some();
+                                if queued_play_starts(
+                                    error.is_some(),
+                                    backend::is_prepared(&tag),
+                                    running,
+                                ) {
                                     self.starting_pack = None;
                                     let starting = self.selected_instance().map(|i| i.id.clone());
                                     self.start_client(tag, starting);
+                                } else if queued_play_canceled(
+                                    error.is_some(),
+                                    backend::is_prepared(&tag),
+                                    running,
+                                ) {
+                                    // Said on Home's notice line, not silently dropped.
+                                    self.client_error = Some(QUEUED_PLAY_CANCELED.to_string());
                                 }
                             }
                             if let (None, Some(started)) = (&error, self.prepare_started.take()) {
@@ -2320,6 +2333,12 @@ impl Launcher {
             });
             let _ = tx.send(Msg::JavaGame(instance.id, instance.home, cmd));
         });
+    }
+
+    /// Whether Play is busy: a preparation runs, or a game runs or starts. Home's Play and the
+    /// instance cards' Play both gate on this.
+    pub(crate) fn play_busy(&self) -> bool {
+        self.preparing || self.client.is_some() || self.starting_client.is_some()
     }
 
     /// Whether `tag` can start now ([`starts_now`]): prepared, no preparation under way, no game
@@ -3393,6 +3412,30 @@ fn play_press(prepared: bool, owner: Option<bool>, busy: bool) -> PlayPress {
 /// the game would open on half-written files.
 fn starts_now(prepared: bool, preparing: bool, running: bool) -> bool {
     play_press(prepared, None, preparing || running) == PlayPress::Play
+}
+
+/// Whether a Play pressed before its version was prepared starts the game when the preparation
+/// ends: the preparation succeeded, the files are there, and no game is running or starting by
+/// then (a Java instance or a Join can start while a Horizon version prepares). A queued Play
+/// that finds a game up is dropped, never a second game.
+fn queued_play_starts(failed: bool, prepared: bool, running: bool) -> bool {
+    !failed && prepared && !running
+}
+
+/// What Home says when a queued Play is dropped because a game is up.
+const QUEUED_PLAY_CANCELED: &str =
+    "The queued Play was canceled: a game is already running or starting.";
+
+/// Whether a queued Play is dropped only because a game is up (a good preparation, so the
+/// player is told; a failed one already says why).
+fn queued_play_canceled(failed: bool, prepared: bool, running: bool) -> bool {
+    !failed && prepared && running
+}
+
+/// What an instance card's Play does: None while busy, so the press changes nothing (not the
+/// selection, not a queued Play, no second preparer); otherwise [`play_press`] for the card.
+fn card_play_press(ready: bool, owner: Option<bool>, busy: bool) -> Option<PlayPress> {
+    (!busy).then(|| play_press(ready, owner, false))
 }
 
 /// Whether Home's status word belongs to the selected instance: only the instance actually
@@ -7503,6 +7546,87 @@ mod tests {
         assert_eq!(play_press(false, None, false), PlayPress::Nothing);
         assert_eq!(play_press(false, Some(true), true), PlayPress::Nothing);
         assert_eq!(play_press(true, Some(true), true), PlayPress::Nothing);
+    }
+
+    /// A Play pressed before the version was prepared starts it after the preparation only when
+    /// nothing else is up: a failed preparation, missing files, or a game that started meanwhile
+    /// (a Java instance, a Join) each drop the queued Play.
+    #[test]
+    fn queued_play_starts_only_when_nothing_is_running() {
+        use super::queued_play_starts;
+        assert!(queued_play_starts(false, true, false));
+        assert!(!queued_play_starts(true, true, false), "failed prepare");
+        assert!(!queued_play_starts(false, false, false), "files missing");
+        assert!(!queued_play_starts(false, true, true), "a game is up");
+    }
+
+    /// The instance cards' Play is as busy-gated as Home's: while a preparation or a game runs
+    /// it does nothing, so it cannot queue a second preparation over the first or replace
+    /// the queued Play (#18683). Source pin: the card passes `play_busy()`, never a literal.
+    #[test]
+    fn card_play_is_gated_on_busy_like_home() {
+        use super::{card_play_press, play_press, PlayPress};
+        // Busy: no press at all, so the handler selects nothing and queues nothing.
+        for (prepared, owner) in [(true, Some(true)), (false, Some(true)), (false, None)] {
+            assert_eq!(card_play_press(prepared, owner, true), None);
+            // Idle: exactly Home's table.
+            assert_eq!(
+                card_play_press(prepared, owner, false),
+                Some(play_press(prepared, owner, false))
+            );
+        }
+        assert_eq!(
+            card_play_press(false, Some(true), false),
+            Some(PlayPress::PrepareThenPlay)
+        );
+        // Queued instance A, preparing; a Play on B is busy: no press, so A's queued identity
+        // and the single preparer stay (the handler checks busy before select_instance).
+        let mut queued = Some("A".to_string());
+        let mut selected = "A".to_string();
+        let mut preparers = 1;
+        if let Some(press) = card_play_press(false, Some(true), true) {
+            selected = "B".to_string();
+            if press == PlayPress::PrepareThenPlay {
+                queued = Some("B".to_string());
+                preparers += 1;
+            }
+        }
+        assert_eq!(
+            (queued.as_deref(), selected.as_str(), preparers),
+            (Some("A"), "A", 1)
+        );
+        let source = include_str!("instances_page.rs");
+        let handler = source
+            .find("card_play_press(ready, this.owner, this.play_busy())")
+            .expect("the card's Play asks card_play_press with the busy state");
+        let select = source[handler..].find("this.select_instance(&play)");
+        assert!(select.is_some(), "the card selects after the busy check");
+        assert!(
+            !source.contains("play_press(ready, this.owner, false)"),
+            "no card passes busy = false"
+        );
+        // The enclosing card's click selects too; the button's handler must stop it first.
+        let stop = source[..handler].rfind("cx.stop_propagation();");
+        let card_click = source[handler..].find("this.select_instance(&card)");
+        assert!(
+            stop.is_some_and(|at| handler - at < 400),
+            "the button stops the card's click"
+        );
+        assert!(
+            card_click.is_some(),
+            "the card's own click still selects, after"
+        );
+    }
+
+    /// A queued Play dropped because a game is up is said, not silent; a failed preparation
+    /// already says why, and a start that happens is not a cancel.
+    #[test]
+    fn queued_play_cancel_is_said_only_for_a_game_up() {
+        use super::queued_play_canceled;
+        assert!(queued_play_canceled(false, true, true));
+        assert!(!queued_play_canceled(false, true, false), "it starts");
+        assert!(!queued_play_canceled(true, true, true), "failed says why");
+        assert!(!queued_play_canceled(false, false, true), "files missing");
     }
 
     /// A server's Join (and every other shortcut) waits like Play: not while the version's

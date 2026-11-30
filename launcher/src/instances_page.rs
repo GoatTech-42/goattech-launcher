@@ -820,17 +820,27 @@ impl Launcher {
                         .child(shell::label(tr("play").to_string()))
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
-                                if this.select_instance(&play) {
-                                    match play_press(ready, this.owner, false) {
-                                        PlayPress::Nothing => {}
-                                        PlayPress::Play => this.play(),
-                                        PlayPress::PrepareThenPlay => {
-                                            this.play_when_prepared = this.selected().cloned();
-                                            this.prepare(backend::MinecraftFrom::Install);
+                                // The card's own click (below) would select this instance
+                                // and open its page after this one: stopped, so a busy press
+                                // changes nothing (idle, it did the same two things itself).
+                                cx.stop_propagation();
+                                // Busy (a preparation or a game): nothing changes, not the
+                                // selection, a queued Play or the preparer.
+                                if let Some(press) =
+                                    card_play_press(ready, this.owner, this.play_busy())
+                                {
+                                    if this.select_instance(&play) {
+                                        match press {
+                                            PlayPress::Nothing => {}
+                                            PlayPress::Play => this.play(),
+                                            PlayPress::PrepareThenPlay => {
+                                                this.play_when_prepared = this.selected().cloned();
+                                                this.prepare(backend::MinecraftFrom::Install);
+                                            }
                                         }
                                     }
+                                    this.go(Page::Play);
                                 }
-                                this.go(Page::Play);
                                 cx.notify();
                             },
                         )),
