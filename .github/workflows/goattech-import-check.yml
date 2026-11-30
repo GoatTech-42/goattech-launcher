@@ -1,0 +1,135 @@
+name: GoatTech import check
+
+# Runtime qualification of "copy an instance from another launcher" on GitHub-hosted Linux, with
+# a SYNTHETIC Prism-format folder made inside the runner (no real launcher, account, token, or
+# user data; the fake accounts file holds a marker string, nothing real). Builds the exact
+# main commit given, runs the launcher's own CLI (`instance others`, `instance copy-from`)
+# against that folder in an isolated launcher home, and checks: the originals are byte-identical
+# and unchanged in mtime afterwards, the copy has the game folder's worlds, options and mods, and
+# the fake credential marker appears nowhere in the launcher home. Non-zero exit of others, copy-from or list, any missing copied content, and a changed first copy after a second copy-from all fail the job; the second copy-from's own exit code and result are recorded only. Never a release, never
+# network use by the launcher beyond its own build, no secrets, no third-party actions beyond the
+# repo's pinned checkout and upload-artifact. It shows the CLI path only, not the import dialog or
+# Windows behaviour. Output goes to a workflow artifact kept 3 days.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Full 40-character commit sha of launcher main to build and check'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goattech-import-check-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  HORIZON_TELEMETRY_URL: 'off'
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
+
+jobs:
+  import:
+    if: github.repository == 'GoatTech-42/goattech-launcher' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check the sha input
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::sha must be 40 lowercase hex digits"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.sha }}
+      - name: Check out exactly that commit
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "::error::checked out $(git rev-parse HEAD), wanted $SHA"; exit 1; }
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustc --version
+      - name: Native build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev
+      - name: Build launcher
+        working-directory: launcher
+        run: cargo build --release --locked
+      - name: Make the synthetic Prism folder and import from it
+        env:
+          HOME: ${{ runner.temp }}/imp-home
+          HORIZON_LAUNCHER_HOME: ${{ runner.temp }}/imp-launcher-home
+          HORIZON_HOME: ${{ runner.temp }}/imp-game-home
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/import-out"; mkdir -p "$out" "$HOME" "$HORIZON_LAUNCHER_HOME" "$HORIZON_HOME"
+          BIN="$GITHUB_WORKSPACE/launcher/target/release/horizon-launcher"
+          src="$RUNNER_TEMP/prism"
+          inst="$src/instances/Test Pack"
+          mkdir -p "$inst/minecraft/saves/World One/region" "$inst/minecraft/mods" "$inst/minecraft/config" "$inst/minecraft/resourcepacks"
+          printf 'name=Test Pack\nInstanceType=OneSix\n' > "$inst/instance.cfg"
+          printf '{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1"},{"uid":"net.fabricmc.fabric-loader","version":"0.15.11"}]}\n' > "$inst/mmc-pack.json"
+          printf 'fov:70.0\nlang:en_us\n' > "$inst/minecraft/options.txt"
+          printf 'LEVELDAT-SYNTHETIC' > "$inst/minecraft/saves/World One/level.dat"
+          printf 'REGION-SYNTHETIC' > "$inst/minecraft/saves/World One/region/r.0.0.mca"
+          printf 'JAR-SYNTHETIC' > "$inst/minecraft/mods/fake-mod.jar"
+          printf 'a=1\n' > "$inst/minecraft/config/fake.toml"
+          # A fake credentials file where Prism keeps accounts: it must never be copied.
+          printf '{"accounts":[{"token":"SYNTHETIC-CREDENTIAL-MARKER-d41d8c"}]}\n' > "$src/accounts.json"
+          snap() { (cd "$src" && find . -type f -print0 | sort -z | xargs -0 sha256sum; find . -print0 | sort -z | xargs -0 stat -c '%n %Y %s'); }
+          snap > "$out/source-before.txt"
+          fail=0
+          "$BIN" instance others --folder "$src" > "$out/others.txt" 2>&1; rc=$?; echo "others exit $rc" >> "$out/exits.txt"; [ "$rc" -eq 0 ] || { echo "OTHERS_EXIT_NONZERO" | tee -a "$out/verdict.txt"; fail=1; }
+          "$BIN" instance others --folder "$src" --json > "$out/others.json" 2>&1 || true
+          "$BIN" instance copy-from "Test Pack" --folder "$src" --as "Copied Pack" > "$out/copy.txt" 2>&1; rc=$?; echo "copy-from exit $rc" >> "$out/exits.txt"; [ "$rc" -eq 0 ] || { echo "COPY_EXIT_NONZERO" | tee -a "$out/verdict.txt"; fail=1; }
+          "$BIN" instance list > "$out/list.txt" 2>&1; rc=$?; echo "list exit $rc" >> "$out/exits.txt"; [ "$rc" -eq 0 ] || { echo "LIST_EXIT_NONZERO" | tee -a "$out/verdict.txt"; fail=1; }
+          snap > "$out/source-after.txt"
+          cmp -s "$out/source-before.txt" "$out/source-after.txt" && echo "ORIGINALS_UNCHANGED" | tee -a "$out/verdict.txt" || { echo "ORIGINALS_CHANGED" | tee -a "$out/verdict.txt"; diff "$out/source-before.txt" "$out/source-after.txt" > "$out/source-diff.txt" || true; fail=1; }
+          grep -q 'Copied Pack' "$out/list.txt" && echo "COPY_LISTED" | tee -a "$out/verdict.txt" || { echo "COPY_NOT_LISTED" | tee -a "$out/verdict.txt"; fail=1; }
+          # grep -I skips binary files; the marker is plain text. grep's own exit status is ignored on purpose.
+          grep -rIl 'SYNTHETIC-CREDENTIAL-MARKER' "$HORIZON_LAUNCHER_HOME" "$HORIZON_HOME" "$HOME" > "$out/credential-hits.txt" 2>"$out/credential-grep-err.txt" || true
+          if [ -s "$out/credential-hits.txt" ]; then echo "CREDENTIAL_MARKER_FOUND" | tee -a "$out/verdict.txt"; fail=1; else echo "NO_CREDENTIAL_MARKER" | tee -a "$out/verdict.txt"; fi
+          # What the copy holds (names and sizes only), found by the synthetic file contents.
+          find "$HORIZON_LAUNCHER_HOME" "$HORIZON_HOME" -type f \( -name 'level.dat' -o -name 'options.txt' -o -name 'fake-mod.jar' -o -name 'fake.toml' -o -name 'r.0.0.mca' \) -printf '%p %s\n' 2>/dev/null | sort > "$out/copy-files.txt"
+          for f in level.dat options.txt fake-mod.jar fake.toml r.0.0.mca; do grep -q "/$f " "$out/copy-files.txt" && echo "HAS_$f" >> "$out/verdict.txt" || { echo "MISSING_$f" | tee -a "$out/verdict.txt"; fail=1; }; done
+          # Hashes of the first copy's files, to compare after the second copy-from.
+          # copy-files.txt lines are "<path> <size>"; paths hold spaces, so strip only the last field.
+          copyhash() { while IFS= read -r line; do sha256sum -- "${line% *}" 2>&1; done < "$out/copy-files.txt"; }
+          copyhash > "$out/copy-hash-before.txt"
+          { [ -s "$out/copy-hash-before.txt" ] && ! grep -q 'No such file' "$out/copy-hash-before.txt" && [ "$(wc -l < "$out/copy-hash-before.txt")" -ge 5 ]; } || { echo "COPY_HASH_UNUSABLE" | tee -a "$out/verdict.txt"; fail=1; }
+          # Importing the same name again must not overwrite or damage the first copy.
+          "$BIN" instance copy-from "Test Pack" --folder "$src" --as "Copied Pack" > "$out/copy-again.txt" 2>&1; echo "copy-again exit $? (informational)" >> "$out/exits.txt"
+          "$BIN" instance list > "$out/list-after-again.txt" 2>&1 || true
+          snap > "$out/source-after-again.txt"
+          cmp -s "$out/source-before.txt" "$out/source-after-again.txt" && echo "ORIGINALS_UNCHANGED_AFTER_SECOND_COPY" | tee -a "$out/verdict.txt" || { echo "ORIGINALS_CHANGED_AFTER_SECOND_COPY" | tee -a "$out/verdict.txt"; fail=1; }
+          copyhash > "$out/copy-hash-after.txt"
+          cmp -s "$out/copy-hash-before.txt" "$out/copy-hash-after.txt" && ! grep -q 'No such file' "$out/copy-hash-after.txt" && echo "FIRST_COPY_UNCHANGED_AFTER_SECOND_COPY" | tee -a "$out/verdict.txt" || { echo "FIRST_COPY_CHANGED_AFTER_SECOND_COPY" | tee -a "$out/verdict.txt"; fail=1; }
+          cat "$out/verdict.txt" "$out/exits.txt"
+          exit $fail
+      - name: Evidence manifest
+        if: always()
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/import-out"
+          {
+            echo "requested_sha=$SHA"
+            echo "git_head=$(git rev-parse HEAD)"
+            echo "workflow_sha=${{ github.workflow_sha }}"
+            echo "run_id=${{ github.run_id }}"
+            [ -f launcher/target/release/horizon-launcher ] && echo "binary_sha256=$(sha256sum launcher/target/release/horizon-launcher | awk '{print $1}')"
+            rustc --version
+          } | tee "$RUNNER_TEMP/import-out/manifest.txt"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goattech-import-check
+          path: ${{ runner.temp }}/import-out/
+          retention-days: 3
+          if-no-files-found: error
