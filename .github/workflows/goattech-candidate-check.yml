@@ -71,7 +71,9 @@ jobs:
           set -o pipefail
           size="$(wc -c < "$patch")"
           test "$size" -gt 0 -a "$size" -le 2000000 || { echo "::error::decoded patch size $size is empty or over 2000000"; exit 1; }
-          got="$(sha256sum "$patch" | cut -d' ' -f1)"
+          # Hashed from stdin: with a file operand, Git Bash on Windows prefixes the digest with a
+          # backslash when the path has backslashes. The comparison itself is unchanged.
+          got="$(sha256sum < "$patch" | cut -d' ' -f1)"
           test "$got" = "$PATCH_SHA256" || { echo "::error::patch sha256 is $got, reviewed $PATCH_SHA256"; exit 1; }
           # Refuse renames, copies, mode changes, symlinks, submodules and binary patches outright
           # (git diff headers start a line; patch content lines never do).
