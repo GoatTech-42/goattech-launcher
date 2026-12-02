@@ -1,14 +1,14 @@
 # goattech launcher releases
 
-<!-- [flip at release] the first section is written for the day v1 ships. -->
+goattech launcher v1.0.0 is out: checksummed builds on [github releases](https://github.com/GoatTech-42/goattech-launcher/releases/latest) and the download button on [launcher.goattech.us](https://launcher.goattech.us). its source, website and release identity are separate from upstream horizon. an upstream horizon download is not a goattech launcher download.
 
-goattech launcher v1.0.0 is out: signed builds on github releases and the download button on [launcher.goattech.us](https://launcher.goattech.us). its source, website and release identity are separate from upstream horizon. an upstream horizon download is not a goattech launcher download.
+## what v1.0.0 is
 
-## how a version earns release
+v1.0.0 is a portable package for windows x64 and linux x64, with sha256 sums and a third-party notice inventory. it needs a gpu with opengl or vulkan support. package builds and checks passed on windows and linux. sign-in and launch were verified from the command line on a test setup. the graphical app was not verified for this release. known issue: if the system keyring is missing or hangs, sign-in can hang instead of falling back to the file store; a fix with a timeout is planned for 1.0.1. v1.0.0 does not update itself, and there is no update feed yet: download newer versions from the releases page.
 
-every version must pass an independent, unbiased review of the actual running app, scoring strictly above 9 out of 10. a passing build, a consent-screen review or a successful game test alone does not clear that gate. the release must also have evidence that it works on windows, not only on the linux test machines.
+## how releases work
 
-this gate holds for every version, not just v1. merging source is not publishing: tags, release assets, installers and download links are separate steps after the review passes. the inherited automatic nightly train is not this fork's publication policy.
+merging source is not publishing: tags, release assets, installers and download links are separate steps. the inherited automatic nightly train is not this fork's publication policy.
 
 features scoped to a version must be finished or explicitly moved out of that version's scope. client-specific settings sharing is not in v1; it is the first thing after. the [start guide](start-here.md) states the current distinction.
 

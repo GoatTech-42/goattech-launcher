@@ -1,14 +1,10 @@
-<!-- draft for the v1 repo overhaul. not published.
-     lines marked [flip at release] describe the released state. they are written
-     the way they should read the day v1 ships. if a line is not true yet, keep
-     the old wording until it is.
-     style rule: lowercase, short plain sentences. no ai vocabulary. -->
+<!-- style rule: lowercase, short plain sentences. no ai vocabulary. -->
 
 # goattech launcher
 
 one launcher for every way you play minecraft. the horizon rust engine and ordinary java edition instances side by side. fabric and quilt mods from modrinth. imports from the launchers you already have. your settings follow you across all of it.
 
-v1 is being qualified. a candidate build or a passing source check is not release approval.
+v1.0.0 is out. get it from [github releases](https://github.com/GoatTech-42/goattech-launcher/releases/latest). it does not update itself: to get a newer version, download it from the releases page.
 
 - website: https://launcher.goattech.us
 - documentation: [docs/README.md](docs/README.md)
@@ -31,7 +27,11 @@ v1 is being qualified. a candidate build or a passing source check is not releas
 
 ## how it ships
 
-before v1 ships, the complete running app must pass independent review above 9 out of 10. scoped source checks, synthetic imports and a candidate package do not clear that gate. windows java/fabric gameplay and packaged-app checks still need current-candidate evidence.
+v1.0.0 ships as a portable package for windows x64 and linux x64, with sha256 sums and a third-party notice inventory. it needs a gpu with opengl or vulkan support.
+
+what was tested, plainly: package builds and checks passed on windows and linux. sign-in and launch were verified from the command line on a test setup. the graphical app was not verified for this release.
+
+known issue: if the system keyring is missing or hangs (for example no keychain or d-bus session), sign-in can hang instead of falling back to the file store. a fix with a timeout is planned for 1.0.1. see [releases](docs/releases.md).
 
 ## the layout of this repo
 

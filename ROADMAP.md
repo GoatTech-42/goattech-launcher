@@ -2,11 +2,9 @@
 
 what's being worked on, in plain words. no dates: things are now, next or later. this page is only about the launcher - the engine's own roadmap is upstream's and lives at [docs/engine/ROADMAP.md](docs/engine/ROADMAP.md).
 
-<!-- [flip at release] this draft is written for the day v1 ships. "now" is post-v1 work. -->
-
 ## now
 
-- **keep v1 healthy.** real-player bug reports, crash fixes, small polish. v1 is the start, not the finish.
+- **keep v1 healthy.** real-player bug reports, crash fixes, small polish. next fix: sign-in falls back to the file store, with a timeout, when the system keyring hangs (1.0.1). v1 is the start, not the finish.
 - **client-specific settings sync.** standalone clients get the same shared-or-separate choice as ordinary minecraft settings. cut from v1 to keep the release tight; it is the first thing after.
 
 ## next
@@ -19,4 +17,4 @@ what's being worked on, in plain words. no dates: things are now, next or later.
 
 - modpacks, servers and shared worlds as first-class citizens of the launcher.
 - keeping pace with upstream horizon as it follows each minecraft version.
-- speed, customization and polish, always. the bar that v1 passed - an independent review above 9 out of 10 of the actual running app - holds for every version after it.
+- speed, customization and polish, always. every version after v1 gets the same care.

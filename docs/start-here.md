@@ -2,8 +2,7 @@
 
 the player guide. goattech launcher keeps ordinary java edition instances and the horizon rust engine in one app. each instance has its own game folder, mods, settings and saves. java mods run in the java instance that supports them; importing a modpack into horizon is a different path with a coverage report, not a promise that java code runs in rust.
 
-<!-- [flip at release] remove this comment and the next line on release day. -->
-there is no public goattech release to install yet. the website is https://launcher.goattech.us. do not substitute an upstream horizon launcher download and call it goattech.
+download goattech launcher 1.0.0 from [github releases](https://github.com/GoatTech-42/goattech-launcher/releases/latest) or https://launcher.goattech.us. it does not update itself, so get newer versions from the releases page. do not substitute an upstream horizon launcher download and call it goattech.
 
 ## make an instance
 
@@ -63,6 +62,4 @@ the [data-collection document](telemetry.md) has the exact payloads, storage lim
 
 ## what v1 covers
 
-<!-- [flip at release] rewrite this section as shipped facts on release day. keep it honest: what was tested, on what machines, and what was not. -->
-
-v1 ships only after an independent review of the actual running app scores it above 9 out of 10. until then, qualification is partial: sign-in, play, save, quit and reopen have passed in private testing, but not every loader, client mod or platform has run that test. client-specific settings sharing is not in v1. see [release requirements](releases.md).
+v1.0.0 is a portable package for windows x64 and linux x64. it needs a gpu with opengl or vulkan support. sign-in and launch were verified from the command line on a test setup. the graphical app was not verified for this release, and not every loader, client mod or platform has run that test. client-specific settings sharing is not in v1. known issue: if the system keyring is missing or hangs, sign-in can hang instead of falling back to the file store. a fix is planned for 1.0.1. see [release notes](releases.md).

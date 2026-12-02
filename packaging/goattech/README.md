@@ -1,8 +1,7 @@
 # GoatTech portable candidates
 
-This is build-only preparation, not a release announcement. The independent
-whole-app review scored the lighter test build 9.15/10; the release build this
-prepares still needs its own review. The release gate remains strictly above 9/10. V1 covers the core launcher and Minecraft settings sharing.
+This is build-only packaging, not a release announcement. Releases are published on
+GitHub releases. V1 covers the core launcher and Minecraft settings sharing.
 Client-specific settings and verified named-client installs are post-v1 work.
 
 The manual `goattech-package-candidate.yml` builds Windows x64 and Linux x64

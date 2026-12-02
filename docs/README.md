@@ -19,7 +19,7 @@ everything about the launcher: using it, your account, your data, and how it is 
 
 ## developing and releasing
 
-- [goattech releases](releases.md): how a version earns release - the independent review, and what ships.
+- [goattech releases](releases.md): what v1.0.0 is, how releases work, and what ships.
 - [upstream release flow](release-flow.md): inherited horizon tooling and history, not fork publishing instructions.
 - [upstream versioning](versioning.md): horizon tag history, not goattech release numbers.
 - [the goattech look](design-system.md): black and white, sparse stars, the peak mark. the theme the launcher and the site follow.

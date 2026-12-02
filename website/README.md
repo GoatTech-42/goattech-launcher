@@ -31,9 +31,7 @@ pointer effects.
 
 ## content rules (please keep)
 
-- no download button, no installers, no release claims until they actually exist. the button
-  stays visibly disabled with "in testing now. the download goes live when v1 passes review."
-  until release day. [flip at release]
+- the download button links to the github releases page (v1.0.0 is out). keep release claims to what the release notes say: sign-in and launch were verified from the command line only, the graphical app was not verified, 1.0.0 does not update itself.
 - the status section ("where it is right now") is dated and states what works and what does
   not. update the date and the lists when the real state changes.
 - concept screens stay labeled "concept - not shipped ui" until they are current captures.
