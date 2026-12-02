@@ -20,7 +20,7 @@ concurrency:
 env:
   HORIZON_TELEMETRY_URL: 'off'
   HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
-  HORIZON_LAUNCHER_VERSION: '1.0.0-rc.2'
+  HORIZON_LAUNCHER_VERSION: '1.0.0'
 
 jobs:
   package:
