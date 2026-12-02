@@ -16,7 +16,7 @@ publishing is a separate, approved step.
 
 ## Identity and compatibility
 
-The independent GoatTech candidate version is `1.0.0-rc.2`, injected with
+The independent GoatTech version is `1.0.0`, injected with
 `HORIZON_LAUNCHER_VERSION`. The Cargo version and inherited release line are not
 changed because they describe upstream tooling. No upstream release train is
 enabled, and this does not establish an update feed.
